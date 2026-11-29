@@ -17,6 +17,20 @@ export { batchAsync, foldersToBatches, getSyncMessage, fileNameFromPath, splitPa
 
 export const folderMimeType = DRIVE_FS.FOLDER_MIME_TYPE;
 
+/**
+ * Checks whether a Google Drive MIME type represents a downloadable binary file.
+ * Google Docs Editors files (Docs, Sheets, Slides, Shortcuts, Forms) cannot be downloaded with alt=media.
+ *
+ * @param mimeType - Google Drive MIME type string.
+ * @returns True if the file has binary content that can be downloaded.
+ */
+export const isDownloadableFile = (mimeType?: string): boolean => {
+	if (!mimeType) return true;
+	if (mimeType === folderMimeType) return false;
+	if (mimeType.startsWith('application/vnd.google-apps.')) return false;
+	return true;
+};
+
 const BLACKLISTED_CONFIG_FILES: readonly string[] = DRIVE_FS.BLACKLISTED_CONFIG_FILES;
 const WHITELISTED_PLUGIN_FILES: readonly string[] = DRIVE_FS.WHITELISTED_PLUGIN_FILES;
 
@@ -343,11 +357,19 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		return true;
 	};
 
-	const getFile = (id: string) =>
-		drive.get(`drive/v3/files/${id}?alt=media&acknowledgeAbuse=true`);
+	const getFile = (id: string) => {
+		if (!id || id === 'undefined' || !id.trim()) {
+			throw new Error('Invalid Google Drive file ID for getFile');
+		}
+		return drive.get(`drive/v3/files/${id}?alt=media&acknowledgeAbuse=true`);
+	};
 
-	const getFileMetadata = (id: string) =>
-		drive.get(`drive/v3/files/${id}`).json<FileMetadata>();
+	const getFileMetadata = (id: string) => {
+		if (!id || id === 'undefined' || !id.trim()) {
+			throw new Error('Invalid Google Drive file ID for getFileMetadata');
+		}
+		return drive.get(`drive/v3/files/${id}`).json<FileMetadata>();
+	};
 
 	/**
 	 * Lists all revisions for a given Google Drive file.

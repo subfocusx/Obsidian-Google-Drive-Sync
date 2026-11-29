@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('obsidian', () => {
 	class Element {}
-	const buttons: { text?: string; click?: () => void | Promise<void> }[] = [];
+	interface MockButtonState {
+		text?: string;
+		click?: () => void | Promise<void>;
+	}
+	const buttons: MockButtonState[] = [];
 	class Modal {
 		app: unknown;
 		contentEl = new Element();
@@ -12,8 +16,13 @@ vi.mock('obsidian', () => {
 		setTitle() {}
 		setContent() {}
 		open() {
-			const resetButton = buttons.find((button) => button.text === 'Reset!');
-			void resetButton?.click?.();
+			for (let i = buttons.length - 1; i >= 0; i--) {
+				const button = buttons[i];
+				if (button?.text === 'Reset!') {
+					void button.click?.();
+					break;
+				}
+			}
 		}
 		close() {
 			(this as { onClose?: () => void }).onClose?.();
@@ -167,5 +176,93 @@ describe('reset', () => {
 		modal.onClose();
 
 		expect(proceed).toHaveBeenCalledWith(false);
+	});
+
+	it('safely resolves missing driveIdToPath mappings and never calls getFile with undefined', async () => {
+		const modified = new TFile();
+		Object.assign(modified, { path: 'notes/meeting.md' });
+		const files = new Map([[modified.path, modified]]);
+		const content = new ArrayBuffer(8);
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+
+		const drive = {
+			searchFiles: vi
+				.fn()
+				// pull recently modified check
+				.mockResolvedValueOnce([])
+				// reset delete lookup
+				.mockResolvedValueOnce([
+					{
+						id: 'resolved-deleted-id',
+						mimeType: 'text/markdown',
+						properties: { path: 'notes/deleted.md' },
+						modifiedTime: '2026-03-01T00:00:00.000Z',
+					},
+				]),
+			getChanges: vi.fn(async () => []),
+			deleteFilesMinimumOperations: vi.fn(async () => undefined),
+			getFile: vi.fn((fileId: string) => {
+				if (!fileId || fileId === 'undefined') {
+					throw new Error('Called getFile with invalid id: ' + String(fileId));
+				}
+				return {
+					arrayBuffer: vi.fn(async () => content),
+				};
+			}),
+			getFileMetadata: vi.fn(async (fileId: string) => {
+				if (!fileId || fileId === 'undefined') {
+					throw new Error('Called getFileMetadata with invalid id: ' + String(fileId));
+				}
+				return {
+					modifiedTime: '2026-03-01T00:00:00.000Z',
+				};
+			}),
+		};
+
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: 'config',
+					adapter: { exists: vi.fn(async () => false) },
+					getAllLoadedFiles: vi.fn(() => [...files.values()]),
+					getAbstractFileByPath: vi.fn((path: string) => files.get(path)),
+					getFileByPath: vi.fn((path: string) => files.get(path)),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				operations: {
+					'notes/meeting.md': 'modify',
+					'notes/deleted.md': 'delete',
+				},
+				// driveIdToPath is missing the deleted file!
+				driveIdToPath: {
+					'resolved-meeting-id': 'notes/meeting.md',
+				} as Record<string, string>,
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+			deleteFile: vi.fn(),
+			modifyFile: vi.fn(async () => undefined),
+			createFile: vi.fn(async () => undefined),
+			createFolder: vi.fn(async () => undefined),
+		};
+
+		await reset(plugin as never);
+
+		expect(drive.getFile).toHaveBeenCalledWith('resolved-meeting-id');
+		expect(drive.getFile).toHaveBeenCalledWith('resolved-deleted-id');
+		expect(plugin.settings.driveIdToPath['resolved-deleted-id']).toBe(
+			'notes/deleted.md',
+		);
+		expect(plugin.settings.operations).toEqual({});
 	});
 });

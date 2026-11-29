@@ -14,7 +14,11 @@ vi.mock('obsidian', () => ({
 	requestUrl: mocks.requestUrl,
 }));
 
-import { getDriveAgent, refreshAccessToken } from '../src/services/drive-agent';
+import {
+	formatErrorMessage,
+	getDriveAgent,
+	refreshAccessToken,
+} from '../src/services/drive-agent';
 
 const response = (status: number, json: unknown = {}, text = '') => ({
 	status,
@@ -167,5 +171,40 @@ describe('getDriveAgent', () => {
 				throw: false,
 			}),
 		);
+	});
+
+	it('formats HTML error responses and avoids raw HTML in notices', async () => {
+		const html404 =
+			'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>404 Not Found</title>404 Not Found';
+		mocks.requestUrl.mockResolvedValue(response(404, {}, html404));
+		const plugin = createPlugin();
+
+		const agent = getDriveAgent(plugin as never);
+		await expect(agent.get('drive/v3/files/nonexistent')).rejects.toThrow(
+			'HTTP 404 (404 Not Found)',
+		);
+
+		expect(mocks.notices.at(-1)).toContain('HTTP 404 (404 Not Found)');
+		expect(mocks.notices.at(-1)).not.toContain('<!doctype html>');
+	});
+
+	it('formats JSON error responses from Google Drive API cleanly', () => {
+		const json403 = JSON.stringify({
+			error: {
+				code: 403,
+				message:
+					'Only files with binary content can be downloaded. Use Export with Docs Editors files.',
+			},
+		});
+
+		const message = formatErrorMessage(403, json403);
+		expect(message).toBe(
+			'Only files with binary content can be downloaded. Use Export with Docs Editors files.',
+		);
+	});
+
+	it('handles empty response bodies gracefully', () => {
+		expect(formatErrorMessage(500, '')).toBe('HTTP 500');
+		expect(formatErrorMessage(404, '   ')).toBe('HTTP 404');
 	});
 });

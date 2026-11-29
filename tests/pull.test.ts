@@ -323,4 +323,29 @@ describe('pull', () => {
 		// Must not write encrypted garbage to vault!
 		expect(plugin.upsertFile).not.toHaveBeenCalled();
 	});
+
+	it('skips non-downloadable Google Docs Editors files and does not call getFile', async () => {
+		const plugin = createPlugin();
+
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'gdoc-id',
+				mimeType: 'application/vnd.google-apps.document',
+				properties: { path: 'GoogleDocNote' },
+				modifiedTime: '2026-01-01T00:00:00.000Z',
+			},
+			{
+				id: 'gsheet-id',
+				mimeType: 'application/vnd.google-apps.spreadsheet',
+				properties: { path: 'GoogleSheetData' },
+				modifiedTime: '2026-01-01T00:00:00.000Z',
+			},
+		]);
+		plugin.drive.getChanges.mockResolvedValueOnce([]);
+
+		await pull(plugin as never, true);
+
+		expect(plugin.drive.getFile).not.toHaveBeenCalled();
+		expect(plugin.upsertFile).not.toHaveBeenCalled();
+	});
 });

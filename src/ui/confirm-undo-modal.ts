@@ -123,13 +123,18 @@ export class ConfirmUndoModal extends Modal {
 
 		await batchAsync(
 			deletedFiles.map((path) => async () => {
+				const fileId = pathToFile[path]?.id || this.filePathToId[path];
+				if (!fileId) return;
+
 				const onlineFile = await this.t.drive
-					.getFile(this.filePathToId[path] as string)
+					.getFile(fileId)
 					.arrayBuffer();
 				if (!onlineFile) {
 					new Notice('An error occurred fetching Google Drive files.');
 					return;
 				}
+
+				this.t.settings.driveIdToPath[fileId] = path;
 				return this.t.createFile(
 					path,
 					onlineFile,
@@ -149,11 +154,18 @@ export class ConfirmUndoModal extends Modal {
 		const file = this.app.vault.getFileByPath(path);
 		if (!file) return;
 
+		let fileId = this.filePathToId[path];
+		if (!fileId) {
+			fileId = await this.t.drive.idFromPath(path);
+		}
+		if (!fileId) {
+			new Notice(`File not found on Google Drive: ${path}`);
+			return;
+		}
+
 		const [onlineFile, metadata] = await Promise.all([
-			this.t.drive
-				.getFile(this.filePathToId[path] as string)
-				.arrayBuffer(),
-			this.t.drive.getFileMetadata(this.filePathToId[path] as string),
+			this.t.drive.getFile(fileId).arrayBuffer(),
+			this.t.drive.getFileMetadata(fileId),
 		]);
 		if (!onlineFile || !metadata) {
 			new Notice('An error occurred fetching Google Drive files.');

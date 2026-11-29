@@ -10,6 +10,7 @@ import {
 	folderMimeType,
 	foldersToBatches,
 	getSyncMessage,
+	isDownloadableFile,
 } from './drive-client';
 import { pull } from './sync-pull';
 import { splitPath, unSplitPath } from '../utils/path-utils';
@@ -61,15 +62,40 @@ export const reset = async (plugin: ObsidianGoogleDrive): Promise<void> => {
 				.map(([path]) => vault.getFileByPath(path))
 				.filter((file): file is TFile => file instanceof TFile);
 
+			// Pre-resolve missing Drive file IDs from Google Drive
+			const missingPaths = files
+				.map((file) => file.path)
+				.filter((path) => !filePathToId[path]);
+
+			if (missingPaths.length) {
+				const driveFiles = await plugin.drive.searchFiles({
+					include: ['id', 'properties', 'modifiedTime'],
+					matches: missingPaths.map((path) => ({
+						properties: splitPath(path),
+					})),
+				});
+				driveFiles?.forEach((df) => {
+					const resolvedPath = unSplitPath(df.properties);
+					if (df.id && resolvedPath) {
+						filePathToId[resolvedPath] = df.id;
+						plugin.settings.driveIdToPath[df.id] = resolvedPath;
+					}
+				});
+			}
+
 			await batchAsync(
 				files.map((file) => async () => {
+					const fileId = filePathToId[file.path];
+					if (!fileId) {
+						console.warn(
+							`Cannot reset modified file without Drive ID: ${file.path}`,
+						);
+						return;
+					}
+
 					const [onlineFile, metadata] = await Promise.all([
-						plugin.drive
-							.getFile(filePathToId[file.path] as string)
-							.arrayBuffer(),
-						plugin.drive.getFileMetadata(
-							filePathToId[file.path] as string,
-						),
+						plugin.drive.getFile(fileId).arrayBuffer(),
+						plugin.drive.getFileMetadata(fileId),
 					]);
 					if (!onlineFile || !metadata) {
 						new Notice('An error occurred fetching Google Drive files.');
@@ -122,20 +148,31 @@ export const reset = async (plugin: ObsidianGoogleDrive): Promise<void> => {
 
 			let completed = 0;
 			const deletedFiles = deletes.filter(
-				([path]) => pathToFile[path]?.mimeType !== folderMimeType,
+				([path]) =>
+					pathToFile[path]?.mimeType !== folderMimeType &&
+					isDownloadableFile(pathToFile[path]?.mimeType),
 			);
 
 			if (deletedFiles.length) {
 				await batchAsync(
 					deletedFiles.map(([path]) => async () => {
+						const fileId = pathToFile[path]?.id || filePathToId[path];
+						if (!fileId) {
+							console.warn(
+								`Cannot restore deleted file without Drive ID: ${path}`,
+							);
+							return;
+						}
+
 						const onlineFile = await plugin.drive
-							.getFile(filePathToId[path] as string)
+							.getFile(fileId)
 							.arrayBuffer();
 						if (!onlineFile) {
 							new Notice('An error occurred fetching Google Drive files.');
 							return;
 						}
 
+						plugin.settings.driveIdToPath[fileId] = path;
 						completed++;
 						syncNotice.setMessage(
 							getSyncMessage(66, 99, completed, deletedFiles.length),

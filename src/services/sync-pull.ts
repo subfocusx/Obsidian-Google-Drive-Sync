@@ -11,6 +11,7 @@ import {
 	folderMimeType,
 	foldersToBatches,
 	getSyncMessage,
+	isDownloadableFile,
 	unSplitPath,
 } from './drive-client';
 import { refreshAccessToken } from './drive-agent';
@@ -230,8 +231,21 @@ export const pull = async (
 
 			let completed = 0;
 			const newNotes = recentlyModified.filter(
-				({ mimeType }) => mimeType !== folderMimeType,
+				({ mimeType }) => isDownloadableFile(mimeType),
 			);
+
+			const skippedDocs = recentlyModified.filter(
+				({ mimeType }) =>
+					mimeType !== folderMimeType && !isDownloadableFile(mimeType),
+			);
+			for (const doc of skippedDocs) {
+				const docPath = unSplitPath(doc.properties);
+				activityLogger.log(
+					'info',
+					'Skipped Google Workspace file (cannot be downloaded as binary)',
+					docPath,
+				);
+			}
 
 			await batchAsync(
 				newNotes.map((file: FileMetadata) => async () => {

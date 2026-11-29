@@ -61,6 +61,54 @@ export const toDriveResponse = (response: RequestUrlResponse): DriveResponse => 
 	text: async () => response.text,
 });
 
+let lastErrorNoticeTime = 0;
+const ERROR_NOTICE_INTERVAL_MS = 3000;
+
+/**
+ * Extracts a concise, human-readable error description from an HTTP error response.
+ * Prevents raw HTML documents or verbose JSON objects from spilling into user notices.
+ *
+ * @param status - HTTP response status code.
+ * @param text - Raw response body string.
+ * @returns Clean, user-friendly error description.
+ */
+export const formatErrorMessage = (status: number, text: string): string => {
+	const trimmed = text.trim();
+	if (!trimmed) {
+		return `HTTP ${status}`;
+	}
+
+	// Extract title from HTML error pages returned by web servers
+	if (trimmed.startsWith('<')) {
+		const match = trimmed.match(/<title>([^<]+)<\/title>/i);
+		const title = match ? match[1]?.trim() : '';
+		return title ? `HTTP ${status} (${title})` : `HTTP ${status}`;
+	}
+
+	// Extract error message from Google API JSON response
+	try {
+		const parsed = JSON.parse(trimmed) as {
+			error?: { message?: string; errors?: Array<{ message?: string }> };
+		};
+		const message = parsed.error?.message || parsed.error?.errors?.[0]?.message;
+		if (message) {
+			return message;
+		}
+	} catch {
+		// Not JSON, fall back to plain text
+	}
+
+	return trimmed.length > 120 ? `${trimmed.slice(0, 117)}...` : trimmed;
+};
+
+const notifyError = (message: string) => {
+	const now = Date.now();
+	if (now - lastErrorNoticeTime > ERROR_NOTICE_INTERVAL_MS) {
+		lastErrorNoticeTime = now;
+		new Notice(`Google Drive error: ${message}`);
+	}
+};
+
 /**
  * Creates a configured network agent bound to the plugin instance.
  * Automatically injects authorization tokens and manages retry loops.
@@ -109,9 +157,10 @@ export const getDriveAgent = (t: ObsidianGoogleDrive) => {
 			);
 
 			if (result.status < 200 || result.status >= 300) {
-				new Notice(`Error: ${result.text}`);
+				const errorMessage = formatErrorMessage(result.status, result.text);
+				notifyError(errorMessage);
 				throw new Error(
-					`Request failed with status ${result.status}: ${result.text}`,
+					`Request failed with status ${result.status}: ${errorMessage}`,
 				);
 			}
 			return toDriveResponse(result);
