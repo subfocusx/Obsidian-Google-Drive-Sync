@@ -15,7 +15,7 @@ import { pull } from './sync-pull';
 import { splitPath, unSplitPath } from '../utils/path-utils';
 import { ConfirmPushModal } from '../ui/confirm-push-modal';
 import { activityLogger } from './sync/activity-log-service';
-import { encryptData } from './crypto/crypto-service';
+import { encryptData, isEncrypted } from './crypto/crypto-service';
 
 /**
  * Pushes pending local vault changes to Google Drive.
@@ -155,7 +155,11 @@ export const push = async (
 			await batchAsync(
 				notes.map((note) => async () => {
 					let rawData = await vault.readBinary(note);
-					if (plugin.settings.e2eeEnabled && plugin.settings.e2eePassword) {
+					if (
+						plugin.settings.e2eeEnabled &&
+						plugin.settings.e2eePassword &&
+						!isEncrypted(rawData)
+					) {
 						rawData = await encryptData(rawData, plugin.settings.e2eePassword);
 					}
 					const id = await plugin.drive.uploadFile(
@@ -201,7 +205,11 @@ export const push = async (
 			await batchAsync(
 				files.map((file) => async () => {
 					let rawData = await vault.readBinary(file);
-					if (plugin.settings.e2eeEnabled && plugin.settings.e2eePassword) {
+					if (
+						plugin.settings.e2eeEnabled &&
+						plugin.settings.e2eePassword &&
+						!isEncrypted(rawData)
+					) {
 						rawData = await encryptData(rawData, plugin.settings.e2eePassword);
 					}
 					const id = await plugin.drive.updateFile(

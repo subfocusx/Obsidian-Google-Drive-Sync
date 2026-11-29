@@ -15,6 +15,8 @@ import {
 import { pull } from './sync-pull';
 import { splitPath, unSplitPath } from '../utils/path-utils';
 import { ConfirmResetModal } from '../ui/confirm-reset-modal';
+import { decryptData, isEncrypted } from './crypto/crypto-service';
+import { TIMINGS } from '../constants';
 
 /**
  * Resets local vault changes by pulling and overwriting from Google Drive state.
@@ -93,13 +95,35 @@ export const reset = async (plugin: ObsidianGoogleDrive): Promise<void> => {
 						return;
 					}
 
-					const [onlineFile, metadata] = await Promise.all([
+					let [onlineFile, metadata] = await Promise.all([
 						plugin.drive.getFile(fileId).arrayBuffer(),
 						plugin.drive.getFileMetadata(fileId),
 					]);
 					if (!onlineFile || !metadata) {
 						new Notice('An error occurred fetching Google Drive files.');
 						return;
+					}
+
+					if (isEncrypted(onlineFile)) {
+						if (!plugin.settings.e2eePassword) {
+							new Notice(
+								`E2EE password required to decrypt ${file.path}.`,
+								TIMINGS.NOTICE_LONG_MS,
+							);
+							return;
+						}
+						try {
+							onlineFile = await decryptData(
+								onlineFile,
+								plugin.settings.e2eePassword,
+							);
+						} catch {
+							new Notice(
+								`E2EE decryption failed for ${file.path}. Invalid password?`,
+								TIMINGS.NOTICE_LONG_MS,
+							);
+							return;
+						}
 					}
 
 					completed++;
@@ -164,12 +188,34 @@ export const reset = async (plugin: ObsidianGoogleDrive): Promise<void> => {
 							return;
 						}
 
-						const onlineFile = await plugin.drive
+						let onlineFile = await plugin.drive
 							.getFile(fileId)
 							.arrayBuffer();
 						if (!onlineFile) {
 							new Notice('An error occurred fetching Google Drive files.');
 							return;
+						}
+
+						if (isEncrypted(onlineFile)) {
+							if (!plugin.settings.e2eePassword) {
+								new Notice(
+									`E2EE password required to decrypt ${path}.`,
+									TIMINGS.NOTICE_LONG_MS,
+								);
+								return;
+							}
+							try {
+								onlineFile = await decryptData(
+									onlineFile,
+									plugin.settings.e2eePassword,
+								);
+							} catch {
+								new Notice(
+									`E2EE decryption failed for ${path}. Invalid password?`,
+									TIMINGS.NOTICE_LONG_MS,
+								);
+								return;
+							}
 						}
 
 						plugin.settings.driveIdToPath[fileId] = path;

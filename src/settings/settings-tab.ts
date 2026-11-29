@@ -11,6 +11,7 @@ import {
 	disconnectGoogleDrive,
 	startGoogleOAuthFlow,
 } from '../services/auth/token-service';
+import { decryptAllLocalFiles } from '../services/crypto/bulk-crypto-service';
 import { TIMINGS } from '../constants';
 
 /**
@@ -141,6 +142,34 @@ export class SettingsTab extends PluginSettingTab {
 					placeholder: 'Enter secret passphrase',
 				},
 			},
+			{
+				name: 'Decrypt local vault files',
+				desc: 'Scan your vault and decrypt any notes starting with GDS_ENC_V1 in place. Useful if you downloaded your encrypted vault folder directly from Google Drive.',
+				render: (setting) => {
+					setting.settingEl.empty();
+					const infoEl = setting.settingEl.createDiv();
+					infoEl.createSpan({
+						text: 'Decrypt all encrypted files in local vault.',
+					});
+
+					const controlEl = setting.settingEl.createDiv({
+						cls: 'setting-item-control',
+					});
+					const btn = controlEl.createEl('button', {
+						text: 'Decrypt vault files',
+					});
+					btn.onclick = async () => {
+						btn.disabled = true;
+						btn.setText('Decrypting...');
+						try {
+							await decryptAllLocalFiles(this.plugin);
+						} finally {
+							btn.disabled = false;
+							btn.setText('Decrypt vault files');
+						}
+					};
+				},
+			},
 		];
 	}
 
@@ -149,6 +178,15 @@ export class SettingsTab extends PluginSettingTab {
 		if (key === 'autoPush') {
 			if (value) this.plugin.resumeAutoPushIfNeeded();
 			else this.plugin.clearAutoPushTimer();
+		} else if (key === 'e2eePassword' && typeof value === 'string' && value.trim()) {
+			// Automatically check and decrypt any existing encrypted files in the vault
+			const res = await decryptAllLocalFiles(this.plugin, true);
+			if (res.decrypted > 0) {
+				new Notice(
+					`Google Drive: Automatically decrypted ${res.decrypted} file(s) in your vault.`,
+					TIMINGS.NOTICE_LONG_MS,
+				);
+			}
 		}
 	}
 }

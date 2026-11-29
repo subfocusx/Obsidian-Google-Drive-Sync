@@ -67,6 +67,7 @@ vi.mock('obsidian', () => {
 import { TFile } from 'obsidian';
 import { reset } from '../src/services/sync-reset';
 import { ConfirmResetModal } from '../src/ui/confirm-reset-modal';
+import { encryptData } from '../src/services/crypto/crypto-service';
 
 describe('reset', () => {
 	it('does nothing while another sync is running', async () => {
@@ -264,5 +265,67 @@ describe('reset', () => {
 			'notes/deleted.md',
 		);
 		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('decrypts encrypted files during reset before writing them locally', async () => {
+		const password = 'reset-passphrase-2026';
+		const plaintext = new TextEncoder().encode('# Secret Note Content').buffer;
+		const encryptedContent = await encryptData(plaintext, password);
+
+		const modified = new TFile();
+		Object.assign(modified, { path: 'notes/encrypted.md' });
+		const files = new Map([[modified.path, modified]]);
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+
+		const drive = {
+			searchFiles: vi.fn().mockResolvedValueOnce([]),
+			getChanges: vi.fn(async () => []),
+			deleteFilesMinimumOperations: vi.fn(async () => undefined),
+			getFile: vi.fn(() => ({
+				arrayBuffer: vi.fn(async () => encryptedContent),
+			})),
+			getFileMetadata: vi.fn(async () => ({
+				modifiedTime: '2026-04-01T00:00:00.000Z',
+			})),
+		};
+
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: 'config',
+					adapter: { exists: vi.fn(async () => false) },
+					getAllLoadedFiles: vi.fn(() => [...files.values()]),
+					getAbstractFileByPath: vi.fn((path: string) => files.get(path)),
+					getFileByPath: vi.fn((path: string) => files.get(path)),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				operations: { 'notes/encrypted.md': 'modify' },
+				driveIdToPath: { 'enc-id': 'notes/encrypted.md' },
+				e2eePassword: password,
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+			modifyFile: vi.fn(async () => undefined),
+			createFile: vi.fn(async () => undefined),
+			createFolder: vi.fn(async () => undefined),
+		};
+
+		await reset(plugin as never);
+
+		expect(plugin.modifyFile).toHaveBeenCalledWith(
+			modified,
+			plaintext,
+			'2026-04-01T00:00:00.000Z',
+		);
 	});
 });

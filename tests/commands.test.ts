@@ -23,7 +23,7 @@ describe('registerPluginCommands', () => {
 
 		registerPluginCommands(mockPlugin as never);
 
-		expect(mockPlugin.addCommand).toHaveBeenCalledTimes(8);
+		expect(mockPlugin.addCommand).toHaveBeenCalledTimes(9);
 		const ids = registeredCommands.map((c) => c.id);
 		expect(ids).toContain('connect-google-drive');
 		expect(ids).toContain('push');
@@ -33,5 +33,6 @@ describe('registerPluginCommands', () => {
 		expect(ids).toContain('resolve-conflicts');
 		expect(ids).toContain('show-version-history');
 		expect(ids).toContain('open-activity-log');
+		expect(ids).toContain('decrypt-local-files');
 	});
 });

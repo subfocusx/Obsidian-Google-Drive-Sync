@@ -293,10 +293,30 @@ export const pull = async (
 						}
 
 						if (localContent) {
-							const localMd5 = computeMd5(localContent);
+							// If local content was stored encrypted (e.g. from manual Drive download),
+							// decrypt local content first before hash comparison
+							let localDecrypted = localContent;
+							let wasLocalEncrypted = false;
+							if (isEncrypted(localContent) && t.settings.e2eePassword) {
+								try {
+									localDecrypted = await decryptData(
+										localContent,
+										t.settings.e2eePassword,
+									);
+									wasLocalEncrypted = true;
+								} catch {
+									// Ignore decryption error, fallback to raw comparison
+								}
+							}
+
+							const localMd5 = computeMd5(localDecrypted);
 							const remoteMd5 = computeMd5(content);
 							if (areHashesEqual(localMd5, remoteMd5)) {
 								delete t.settings.operations[path];
+								// If the local file on disk was encrypted, write the decrypted plaintext now
+								if (wasLocalEncrypted && localFile instanceof TFile) {
+									await t.modifyFile(localFile, content, file.modifiedTime);
+								}
 								return;
 							}
 						}

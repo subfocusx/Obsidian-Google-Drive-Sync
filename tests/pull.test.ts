@@ -55,8 +55,9 @@ const createPlugin = () => {
 		getAbstractFileByPath: vi.fn(
 			(_path: string): TFile | null => null,
 		),
-		getFileByPath: vi.fn((_path: string) => null),
+		getFileByPath: vi.fn((_path: string): TFile | null => null),
 		getFolderByPath: vi.fn((_path: string) => null),
+		readBinary: vi.fn(async (_file: unknown) => new ArrayBuffer(0)),
 		getConfig: vi.fn(() => 'local'),
 	};
 	return {
@@ -347,5 +348,45 @@ describe('pull', () => {
 
 		expect(plugin.drive.getFile).not.toHaveBeenCalled();
 		expect(plugin.upsertFile).not.toHaveBeenCalled();
+	});
+
+	it('decrypts local encrypted file for hash comparison and writes plaintext instead of conflict', async () => {
+		const plugin = createPlugin();
+		const password = 'vault-password-2026';
+		plugin.settings.e2eePassword = password;
+
+		const plaintext = new TextEncoder().encode('# Note Content').buffer;
+		const encryptedRemote = await encryptData(plaintext, password);
+		const encryptedLocal = await encryptData(plaintext, password);
+
+		const localNote = Object.assign(new TFile(), { path: 'notes/test.md' });
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.getFileByPath.mockReturnValue(localNote);
+		plugin.app.vault.readBinary.mockResolvedValue(encryptedLocal);
+		plugin.settings.operations['notes/test.md'] = 'modify';
+
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-note-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'notes/test.md' },
+				modifiedTime: '2026-02-01T00:00:00.000Z',
+			},
+		]);
+		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => encryptedRemote),
+		});
+
+		await pull(plugin as never, true);
+
+		// Operation should be cleared as hashes match after local decryption
+		expect(plugin.settings.operations['notes/test.md']).toBeUndefined();
+		// Local file on disk should be updated with the decrypted plaintext
+		expect(plugin.modifyFile).toHaveBeenCalledWith(
+			localNote,
+			plaintext,
+			'2026-02-01T00:00:00.000Z',
+		);
 	});
 });

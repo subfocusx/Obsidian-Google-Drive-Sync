@@ -12,6 +12,7 @@ import { fixDrivePath } from '../utils/path-utils';
 import { startGoogleOAuthFlow } from '../services/auth/token-service';
 import { openConflictResolver } from '../ui/conflict-list-modal';
 import { FileRevisionsModal } from '../ui/file-revisions-modal';
+import { decryptAllLocalFiles } from '../services/crypto/bulk-crypto-service';
 
 /**
  * Registers all plugin commands with the Obsidian application.
@@ -72,5 +73,11 @@ export function registerPluginCommands(plugin: ObsidianGoogleDrive): void {
 		id: 'open-activity-log',
 		name: 'Open sync activity log',
 		callback: () => void plugin.activateActivityLogView(),
+	});
+
+	plugin.addCommand({
+		id: 'decrypt-local-files',
+		name: 'Decrypt all encrypted files in local vault',
+		callback: () => void decryptAllLocalFiles(plugin),
 	});
 }

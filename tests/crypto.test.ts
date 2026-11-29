@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	decryptData,
 	E2EEDecryptionError,
 	encryptData,
 	isEncrypted,
 } from '../src/services/crypto/crypto-service';
+import { decryptAllLocalFiles } from '../src/services/crypto/bulk-crypto-service';
+
+vi.mock('obsidian', () => ({
+	Notice: class {},
+}));
 
 describe('Zero-Knowledge E2EE Crypto Service', () => {
 	const password = 'my-super-secret-vault-passphrase-2026';
@@ -69,5 +74,55 @@ describe('Zero-Knowledge E2EE Crypto Service', () => {
 		await expect(decryptData(truncated, password)).rejects.toThrow(
 			E2EEDecryptionError,
 		);
+	});
+
+	it('bulk decrypts encrypted files in local vault and skips plaintext files', async () => {
+		const rawText = '# Decrypted note content';
+		const plaintextBuf = encoder.encode(rawText).buffer;
+		const encryptedBuf = await encryptData(plaintextBuf, password);
+		const alreadyPlainBuf = encoder.encode('# Already Plain').buffer;
+
+		const file1 = { path: 'folder/secret.md' };
+		const file2 = { path: 'notes/plain.md' };
+
+		const readMap = new Map<unknown, ArrayBuffer>([
+			[file1, encryptedBuf],
+			[file2, alreadyPlainBuf],
+		]);
+
+		const plugin = {
+			settings: { e2eePassword: password },
+			app: {
+				vault: {
+					getFiles: vi.fn(() => [file1, file2]),
+					readBinary: vi.fn(async (file: unknown) => readMap.get(file) ?? new ArrayBuffer(0)),
+				},
+			},
+			modifyFile: vi.fn(async () => undefined),
+		};
+
+		const result = await decryptAllLocalFiles(plugin as never, true);
+
+		expect(result.decrypted).toBe(1);
+		expect(result.failed).toBe(0);
+		expect(result.scanned).toBe(2);
+
+		expect(plugin.modifyFile).toHaveBeenCalledTimes(1);
+		const calls = plugin.modifyFile.mock.calls as unknown[][];
+		const [callFile, callContent] = calls[0] as [unknown, ArrayBuffer];
+		expect(callFile).toBe(file1);
+		expect(decoder.decode(callContent)).toBe(rawText);
+	});
+
+	it('refuses bulk decryption when password is not set', async () => {
+		const plugin = {
+			settings: { e2eePassword: '' },
+			app: { vault: { getFiles: vi.fn(() => []) } },
+			modifyFile: vi.fn(),
+		};
+
+		const result = await decryptAllLocalFiles(plugin as never, true);
+		expect(result.decrypted).toBe(0);
+		expect(result.scanned).toBe(0);
 	});
 });

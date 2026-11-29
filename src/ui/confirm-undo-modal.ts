@@ -8,6 +8,8 @@ import type ObsidianGoogleDrive from '../main';
 import { folderMimeType } from '../services/drive-client';
 import { splitPath, unSplitPath } from '../utils/path-utils';
 import { batchAsync, foldersToBatches } from '../utils/batch';
+import { decryptData, isEncrypted } from '../services/crypto/crypto-service';
+import { TIMINGS } from '../constants';
 
 /**
  * Modal dialog for confirming the undo/reversion of a pending local change.
@@ -126,12 +128,34 @@ export class ConfirmUndoModal extends Modal {
 				const fileId = pathToFile[path]?.id || this.filePathToId[path];
 				if (!fileId) return;
 
-				const onlineFile = await this.t.drive
+				let onlineFile = await this.t.drive
 					.getFile(fileId)
 					.arrayBuffer();
 				if (!onlineFile) {
 					new Notice('An error occurred fetching Google Drive files.');
 					return;
+				}
+
+				if (isEncrypted(onlineFile)) {
+					if (!this.t.settings.e2eePassword) {
+						new Notice(
+							`E2EE password required to decrypt ${path}.`,
+							TIMINGS.NOTICE_LONG_MS,
+						);
+						return;
+					}
+					try {
+						onlineFile = await decryptData(
+							onlineFile,
+							this.t.settings.e2eePassword,
+						);
+					} catch {
+						new Notice(
+							`E2EE decryption failed for ${path}. Invalid password?`,
+							TIMINGS.NOTICE_LONG_MS,
+						);
+						return;
+					}
 				}
 
 				this.t.settings.driveIdToPath[fileId] = path;
@@ -163,7 +187,7 @@ export class ConfirmUndoModal extends Modal {
 			return;
 		}
 
-		const [onlineFile, metadata] = await Promise.all([
+		let [onlineFile, metadata] = await Promise.all([
 			this.t.drive.getFile(fileId).arrayBuffer(),
 			this.t.drive.getFileMetadata(fileId),
 		]);
@@ -171,6 +195,29 @@ export class ConfirmUndoModal extends Modal {
 			new Notice('An error occurred fetching Google Drive files.');
 			return;
 		}
+
+		if (isEncrypted(onlineFile)) {
+			if (!this.t.settings.e2eePassword) {
+				new Notice(
+					`E2EE password required to decrypt ${path}.`,
+					TIMINGS.NOTICE_LONG_MS,
+				);
+				return;
+			}
+			try {
+				onlineFile = await decryptData(
+					onlineFile,
+					this.t.settings.e2eePassword,
+				);
+			} catch {
+				new Notice(
+					`E2EE decryption failed for ${path}. Invalid password?`,
+					TIMINGS.NOTICE_LONG_MS,
+				);
+				return;
+			}
+		}
+
 		return this.t.modifyFile(file, onlineFile, metadata.modifiedTime);
 	}
 }
