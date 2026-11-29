@@ -63,8 +63,12 @@ const queryHandlers = {
 export const getDriveClient = (t: ObsidianGoogleDrive) => {
 	const drive = getDriveAgent(t);
 
-	const getQuery = (matches: QueryMatch[]) =>
-		encodeURIComponent(
+	const getQuery = (matches: QueryMatch[], filterByVault = true) => {
+		const vaultFilter = filterByVault
+			? ` and properties has { key='vault' and value='${escapeQueryValue(t.app.vault.getName())}' }`
+			: '';
+
+		return encodeURIComponent(
 			`(${matches
 				.map((match) => {
 					const entries = Object.entries(match).flatMap(
@@ -83,8 +87,9 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				})
 				.join(
 					' or ',
-				)}) and trashed=false and properties has { key='vault' and value='${escapeQueryValue(t.app.vault.getName())}' }`,
+				)}) and trashed=false${vaultFilter}`,
 		);
+	};
 
 	const paginateFiles = async ({
 		matches,
@@ -92,14 +97,16 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		order = 'descending',
 		pageSize = 30,
 		include = [],
+		filterByVault = true,
 	}: {
 		matches?: QueryMatch[];
 		pageToken?: string;
 		order?: 'ascending' | 'descending';
 		pageSize?: number;
 		include?: (keyof FileMetadata)[];
+		filterByVault?: boolean;
 	}): Promise<{ files: FileMetadata[]; nextPageToken?: string }> => {
-		const query = matches?.length ? `&q=${getQuery(matches)}` : '';
+		const query = matches?.length ? `&q=${getQuery(matches, filterByVault)}` : '';
 		const token = pageToken ? `&pageToken=${pageToken}` : '';
 		const fields = include.length
 			? `nextPageToken,files(${include.join(',')})`
@@ -116,9 +123,11 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 	const searchFiles = async ({
 		matches,
 		include,
+		filterByVault = true,
 	}: {
 		matches?: QueryMatch[];
 		include?: (keyof FileMetadata)[];
+		filterByVault?: boolean;
 	}): Promise<FileMetadata[] | undefined> => {
 		try {
 			const files: FileMetadata[] = [];
@@ -129,6 +138,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 					pageToken: nextPageToken,
 					include,
 					pageSize: 100,
+					filterByVault,
 				});
 				files.push(...response.files);
 				nextPageToken = response.nextPageToken;
@@ -154,6 +164,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				},
 			],
 			include: ['id', 'trashed'],
+			filterByVault: false,
 		});
 
 		const existing = results?.find((file) => !file.trashed);
@@ -164,6 +175,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		const metadata: Record<string, unknown> = {
 			name: parentName,
 			mimeType: folderMimeType,
+			parents: ['root'],
 			description: 'Master folder for all Obsidian vaults synced by Google Drive Sync',
 		};
 

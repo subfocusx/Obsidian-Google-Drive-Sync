@@ -174,3 +174,85 @@ describe('Drive root folder persistence', () => {
 		expect(plugin.saveSettings).toHaveBeenCalledOnce();
 	});
 });
+
+describe('Drive master parent folder lookup and creation', () => {
+	beforeEach(() => {
+		requestUrl.mockReset();
+	});
+
+	it('finds existing master folder without vault filter and avoids duplicates', async () => {
+		requestUrl.mockResolvedValueOnce({
+			status: 200,
+			headers: {},
+			arrayBuffer: new ArrayBuffer(0),
+			text: '',
+			json: {
+				files: [
+					{
+						id: 'master-folder-123',
+						name: 'Obsidian-Google-Drive',
+						mimeType: 'application/vnd.google-apps.folder',
+						trashed: false,
+					},
+				],
+			},
+		});
+
+		const plugin = createPlugin();
+		const drive = getDriveClient(plugin);
+
+		const folderId = await drive.getOrCreateAppParentFolderId();
+
+		expect(folderId).toBe('master-folder-123');
+		expect(requestUrl).toHaveBeenCalledTimes(1);
+
+		const firstCall = requestUrl.mock.calls[0]?.[0] as
+			| { url?: string }
+			| undefined;
+		const searchCallUrl = firstCall?.url ?? '';
+		expect(searchCallUrl).toBeTruthy();
+		// The query must NOT include the vault property filter
+		const decodedUrl = decodeURIComponent(searchCallUrl);
+		expect(decodedUrl).not.toContain("key='vault'");
+		expect(decodedUrl).toContain("name='Obsidian-Google-Drive'");
+	});
+
+	it('creates master folder with root parent when not found', async () => {
+		// First call: search returns empty list
+		requestUrl.mockResolvedValueOnce({
+			status: 200,
+			headers: {},
+			arrayBuffer: new ArrayBuffer(0),
+			text: '',
+			json: { files: [] },
+		});
+		// Second call: POST creates the folder
+		requestUrl.mockResolvedValueOnce({
+			status: 200,
+			headers: {},
+			arrayBuffer: new ArrayBuffer(0),
+			text: '',
+			json: { id: 'new-master-folder-456' },
+		});
+
+		const plugin = createPlugin();
+		const drive = getDriveClient(plugin);
+
+		const folderId = await drive.getOrCreateAppParentFolderId();
+
+		expect(folderId).toBe('new-master-folder-456');
+		expect(requestUrl).toHaveBeenCalledTimes(2);
+
+		const postCall = requestUrl.mock.calls[1]?.[0] as {
+			method: string;
+			body: string;
+		};
+		expect(postCall.method).toBe('POST');
+		const postPayload = JSON.parse(postCall.body) as {
+			name?: string;
+			parents?: string[];
+		};
+		expect(postPayload.name).toBe('Obsidian-Google-Drive');
+		expect(postPayload.parents).toEqual(['root']);
+	});
+});
