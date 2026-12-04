@@ -139,6 +139,22 @@ describe('ObsidianGoogleDrive sync lifecycle', () => {
 		expect(plugin.syncing).toBe(false);
 	});
 
+	it('resumes the changes feed from the position the pull read up to', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(5000);
+		const plugin = createPlugin();
+		plugin.syncWindowStartedAt = 1234;
+		plugin.pendingChangesToken = 'feed-token';
+
+		await expect(plugin.endSync(undefined, false)).resolves.toBe(true);
+
+		// The feed token wins over a fresh start token and the window start is the checkpoint.
+		expect(plugin.drive.getChangesStartToken).not.toHaveBeenCalled();
+		expect(plugin.settings.changesToken).toBe('feed-token');
+		expect(plugin.settings.lastSyncedAt).toBe(1234);
+		expect(plugin.syncWindowStartedAt).toBeUndefined();
+		expect(plugin.pendingChangesToken).toBeUndefined();
+	});
+
 	it('leaves the previous checkpoint intact when fetching one fails', async () => {
 		const plugin = createPlugin();
 		plugin.drive.getChangesStartToken = vi.fn(async () => undefined);

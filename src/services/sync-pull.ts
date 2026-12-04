@@ -43,6 +43,10 @@ export const pull = async (
 			}
 		}
 
+		// Everything that happens after this instant must be picked up by the next sync,
+		// so the checkpoint can never overtake a remote change that was not downloaded.
+		t.syncWindowStartedAt = Date.now();
+
 		const recentlyModified = await t.drive.searchFiles({
 			include: ['id', 'modifiedTime', 'properties', 'mimeType'],
 			matches: [
@@ -110,12 +114,17 @@ export const pull = async (
 			}
 		});
 
-		const changes = await t.drive.getChanges(t.settings.changesToken);
-		if (!changes) {
+		const feed = await t.drive.getChanges(t.settings.changesToken);
+		if (!feed) {
 			new Notice('An error occurred fetching Google Drive changes.');
 			t.abortSync(syncNotice);
 			return false;
 		}
+		if (feed.newStartPageToken) {
+			// Resume exactly where this read stopped, even if the sync fails later.
+			t.pendingChangesToken = feed.newStartPageToken;
+		}
+		const changes = feed.changes;
 
 		const removedPaths = Object.fromEntries(
 			changes

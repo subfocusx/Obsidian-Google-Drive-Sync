@@ -62,6 +62,8 @@ const createPlugin = () => {
 	};
 	return {
 		accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+		syncWindowStartedAt: undefined as number | undefined,
+		pendingChangesToken: undefined as string | undefined,
 		app: { vault },
 		settings: {
 			lastSyncedAt: 0,
@@ -76,7 +78,10 @@ const createPlugin = () => {
 				async (): Promise<unknown[] | undefined> => [],
 			),
 			getChanges: vi.fn(
-				async (): Promise<{ removed: boolean; fileId: string }[]> => [],
+				async (): Promise<{
+					changes: { removed: boolean; fileId: string }[];
+					newStartPageToken?: string;
+				}> => ({ changes: [], newStartPageToken: 'next-token' }),
 			),
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn(),
@@ -101,6 +106,16 @@ describe('pull', () => {
 
 		expect(plugin.endSync).not.toHaveBeenCalled();
 		expect(plugin.abortSync).not.toHaveBeenCalled();
+	});
+
+	it('remembers the window start and the changes-feed position for the checkpoint', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(777);
+		const plugin = createPlugin();
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.syncWindowStartedAt).toBe(777);
+		expect(plugin.pendingChangesToken).toBe('next-token');
 	});
 
 	it('aborts when Drive files cannot be listed', async () => {
@@ -162,9 +177,9 @@ describe('pull', () => {
 		const plugin = createPlugin();
 		const path = 'config/plugins/example/data.json';
 		plugin.settings.driveIdToPath['drive-id'] = path;
-		plugin.drive.getChanges.mockResolvedValueOnce([
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
 			{ removed: true, fileId: 'drive-id' },
-		]);
+		], newStartPageToken: 'next-token' });
 		plugin.app.vault.adapter.stat.mockResolvedValueOnce({ type: 'file' });
 
 		await expect(pull(plugin as never, true)).resolves.toBe(true);
@@ -205,10 +220,10 @@ describe('pull', () => {
 				modifiedTime: '2025-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
 			{ removed: true, fileId: 'deleted-id' },
 			{ removed: true, fileId: 'config-id' },
-		]);
+		], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => new ArrayBuffer(4)),
 		});
@@ -250,7 +265,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => encrypted),
 		});
@@ -284,7 +299,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => plaintext),
 		});
@@ -314,7 +329,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => encrypted),
 		});
@@ -342,7 +357,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 
 		await pull(plugin as never, true);
 
@@ -373,7 +388,7 @@ describe('pull', () => {
 				modifiedTime: '2026-02-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => encryptedRemote),
 		});

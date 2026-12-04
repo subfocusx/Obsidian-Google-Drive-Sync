@@ -117,7 +117,7 @@ describe('push', () => {
 				.fn()
 				.mockResolvedValueOnce([])
 				.mockResolvedValueOnce([]),
-			getChanges: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
 			batchDelete: vi.fn(async () => true),
 			getRootFolderId: vi.fn(async () => 'root-id'),
 			createFolder: vi.fn(async () => 'folder-id'),
@@ -182,7 +182,7 @@ describe('push', () => {
 		const drive = {
 			batchDelete: vi.fn(async () => true),
 			searchFiles: vi.fn(async () => []),
-			getChanges: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
 			getRootFolderId: vi.fn(async () => 'root-id'),
 			createFolder: vi.fn(async () => 'created-id'),
 			uploadFile: vi.fn(async (blob: Blob) => {

@@ -32,6 +32,10 @@ export default class ObsidianGoogleDrive extends Plugin {
 	statusBar?: SyncStatusBar;
 	syncing = false;
 	autoPushTimer?: number;
+	/** Wall-clock time the current pull started scanning Drive; used as the next checkpoint. */
+	syncWindowStartedAt?: number;
+	/** Position the changes feed was read up to during the current pull. */
+	pendingChangesToken?: string;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -445,7 +449,11 @@ export default class ObsidianGoogleDrive extends Plugin {
 	 * @returns True if synchronization concluded cleanly.
 	 */
 	async endSync(syncNotice?: Notice, retainConfigChanges = true): Promise<boolean> {
-		const syncedAt = Date.now();
+		// The checkpoint must describe the moment the remote scan started, not the moment
+		// the sync finished: anything changed remotely in between was never downloaded and
+		// would be skipped forever by the `modifiedTime > lastSyncedAt` filter.
+		const syncedAt = this.syncWindowStartedAt ?? Date.now();
+		this.syncWindowStartedAt = undefined;
 		if (retainConfigChanges) {
 			const configFilesToSync = await this.drive.getConfigFilesToSync();
 			await Promise.all(
@@ -459,7 +467,11 @@ export default class ObsidianGoogleDrive extends Plugin {
 			);
 		}
 
-		const changesToken = await this.drive.getChangesStartToken();
+		// Prefer the position the changes feed was actually read up to. Asking for a fresh
+		// start token here would skip every change made between the pull and this line.
+		const changesToken =
+			this.pendingChangesToken ?? (await this.drive.getChangesStartToken());
+		this.pendingChangesToken = undefined;
 		if (!changesToken) {
 			new Notice('An error occurred fetching Google Drive changes token.');
 			this.abortSync(syncNotice);
