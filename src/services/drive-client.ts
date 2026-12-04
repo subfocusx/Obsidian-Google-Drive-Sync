@@ -472,9 +472,23 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		newStartPageToken?: string;
 	}
 
-	const getChanges = async (pageToken: string): Promise<Change[] | undefined> => {
+	interface ChangesPage {
+		changes: Change[];
+		/**
+		 * Token to resume from on the next sync. Google returns it on the last page and
+		 * it marks the exact position the feed was read up to - unlike a fresh
+		 * `changes/startPageToken` taken later, it does not skip the changes that
+		 * happened while the sync was running.
+		 */
+		newStartPageToken?: string;
+	}
+
+	const getChanges = async (
+		pageToken: string,
+	): Promise<ChangesPage | undefined> => {
 		try {
 			const changes: Change[] = [];
+			let newStartPageToken: string | undefined;
 			let nextToken: string | undefined = pageToken;
 			do {
 				const res: ChangesApiResponse = await drive
@@ -485,9 +499,10 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				if (res.changes) {
 					changes.push(...res.changes);
 				}
+				newStartPageToken = res.newStartPageToken ?? newStartPageToken;
 				nextToken = res.nextPageToken;
 			} while (nextToken);
-			return changes;
+			return { changes, newStartPageToken };
 		} catch (error) {
 			console.error('Failed to get Drive changes', error);
 			return undefined;

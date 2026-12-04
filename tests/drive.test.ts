@@ -169,6 +169,46 @@ describe('Drive batch deletion', () => {
 	});
 });
 
+describe('Drive changes feed', () => {
+	beforeEach(() => {
+		requestUrl.mockReset();
+	});
+
+	it('follows pagination and returns the token to resume from', async () => {
+		requestUrl
+			.mockResolvedValueOnce({
+				status: 200,
+				headers: {},
+				json: {
+					changes: [{ fileId: 'a', removed: true }],
+					nextPageToken: 'page-2',
+				},
+			})
+			.mockResolvedValueOnce({
+				status: 200,
+				headers: {},
+				json: {
+					changes: [{ fileId: 'b', removed: true }],
+					newStartPageToken: 'resume-here',
+				},
+			});
+		const drive = getDriveClient(createPlugin());
+
+		await expect(drive.getChanges('start')).resolves.toEqual({
+			changes: [{ fileId: 'a', removed: true }, { fileId: 'b', removed: true }],
+			newStartPageToken: 'resume-here',
+		});
+		expect(requestUrl).toHaveBeenCalledTimes(2);
+	});
+
+	it('returns no resume token when the feed cannot be read', async () => {
+		requestUrl.mockRejectedValueOnce(new Error('network down'));
+		const drive = getDriveClient(createPlugin());
+
+		await expect(drive.getChanges('start')).resolves.toBeUndefined();
+	});
+});
+
 describe('Drive root folder persistence', () => {
 	it('validates a persisted root once and then reuses it', async () => {
 		requestUrl.mockResolvedValue({
