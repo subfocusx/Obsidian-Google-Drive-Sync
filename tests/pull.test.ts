@@ -391,6 +391,66 @@ describe('pull', () => {
 		});
 	});
 
+	it('keeps a remotely deleted folder that still holds local-only notes', async () => {
+		const plugin = createPlugin();
+		const { TFolder } = await import('obsidian');
+		const localOnly = Object.assign(new TFile(), { path: 'Folder/local-only.md' });
+		const folder = Object.assign(new TFolder(), {
+			path: 'Folder',
+			children: [localOnly],
+		});
+		plugin.settings.driveIdToPath = { 'folder-id': 'Folder' };
+		plugin.app.vault.getAbstractFileByPath.mockImplementation(
+			(path: string) =>
+				(path === folder.path
+					? folder
+					: path === localOnly.path
+						? localOnly
+						: null) as never,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([folder, localOnly]);
+		plugin.drive.getChanges.mockResolvedValueOnce([
+			{ removed: true, fileId: 'folder-id' },
+		]);
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		// The local-only note survives and the folder is queued for re-creation.
+		expect(plugin.drive.deleteFilesMinimumOperations).toHaveBeenCalledWith([]);
+		expect(plugin.settings.operations['Folder']).toBe('create');
+	});
+
+	it('removes a remotely deleted folder without queueing it for re-creation', async () => {
+		const plugin = createPlugin();
+		const { TFolder } = await import('obsidian');
+		const child = Object.assign(new TFile(), { path: 'Folder/note.md' });
+		const folder = Object.assign(new TFolder(), {
+			path: 'Folder',
+			children: [child],
+		});
+		plugin.settings.driveIdToPath = {
+			'folder-id': 'Folder',
+			'child-id': 'Folder/note.md',
+		};
+		plugin.app.vault.getAbstractFileByPath.mockImplementation(
+			(path: string) =>
+				(path === folder.path ? folder : path === child.path ? child : null) as never,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([folder, child]);
+		plugin.drive.getChanges.mockResolvedValueOnce([
+			{ removed: true, fileId: 'folder-id' },
+			{ removed: true, fileId: 'child-id' },
+		]);
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.drive.deleteFilesMinimumOperations).toHaveBeenCalledWith([
+			folder,
+			child,
+		]);
+		expect(plugin.settings.operations).not.toHaveProperty('Folder');
+	});
+
 	it('decrypts encrypted remote files on pull when E2EE password is provided', async () => {
 		const plugin = createPlugin();
 		const rawText = '# Confidential note from Drive';
