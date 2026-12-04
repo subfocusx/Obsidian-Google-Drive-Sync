@@ -182,16 +182,24 @@ export const pull = async (
 			const deletedFolders = deletions
 				.filter((folder): folder is TFolder => folder instanceof TFolder)
 				.filter((folder: TFolder) => {
+					// The folder still exists on Drive (it was recreated there), keep it.
 					if (pathToId[folder.path]) return false;
-					if (
-						folder.children.find(
-							({ path }) => !deletionPaths.includes(path),
-						)
-					) {
-						return true;
+
+					const hasSurvivingChildren = folder.children.some(
+						({ path }) => !deletionPaths.includes(path),
+					);
+					if (hasSurvivingChildren) {
+						// Local-only content lives inside: removing the folder would
+						// discard files that were never uploaded. Keep the folder and
+						// re-create it on Drive so the surviving notes have a parent.
+						t.settings.operations[folder.path] = 'create';
+						return false;
 					}
-					t.settings.operations[folder.path] = 'create';
-					return false;
+
+					// Everything it contained was deleted remotely too, so the folder
+					// goes away locally. It must not be queued for re-creation either:
+					// that would resurrect it on Drive on the next push.
+					return true;
 				});
 
 			await t.drive.deleteFilesMinimumOperations([
