@@ -87,16 +87,38 @@ export const push = async (
 		);
 
 		if (deletes.length) {
-			const idsToDelete = deletes
-				.map(([path]) => pathsToIds[path])
-				// Deleting the vault folder on Drive would wipe every synced note.
-				.filter((id) => id !== plugin.settings.rootFolderId);
-			if (idsToDelete.some((id) => !id)) {
-				new Notice('Could not identify all Google Drive files to delete.');
-				return;
-			}
+			// A deletion whose Drive file is unknown (the ID mapping was lost, or the file was
+			// already removed elsewhere) has nothing to delete remotely. Dropping it keeps the
+			// push alive: aborting the whole push here silently discarded every pending
+			// create/modify, so a single stale entry froze the vault forever.
 
-			const uniqueIds = [...new Set(idsToDelete as string[])];
+			// Pair every queued deletion with the Drive ID that is supposed to hold it, and
+			// never let the vault folder itself become a deletion target.
+			const targets = deletes
+				.map(([path]) => [path, pathsToIds[path]] as const)
+				.filter(([, id]) => id !== plugin.settings.rootFolderId);
+
+			// One Drive file can be referenced by more than one entry (a folder and a path that
+			// was queued twice), and the batch endpoint only needs each ID once.
+			const uniqueIds = [
+				...new Set(
+					targets
+						.map(([, id]) => id)
+						.filter((id): id is string => Boolean(id)),
+				),
+			];
+
+			targets
+				.filter(([, id]) => !id)
+				.forEach(([path]) => {
+					delete plugin.settings.operations[path];
+					activityLogger.log(
+						'delete',
+						'Skipped deletion, file not found on Google Drive',
+						path,
+					);
+				});
+
 			if (uniqueIds.length) {
 				const deleteRequest = await plugin.drive.batchDelete(uniqueIds);
 				if (!deleteRequest) {
@@ -107,13 +129,25 @@ export const push = async (
 					);
 					return;
 				}
-				uniqueIds.forEach((id) =>
-					delete plugin.settings.driveIdToPath[id],
-				);
+
+				// Drop the ID mapping first: the file no longer exists on Drive, so any later
+				// pull must not treat it as a remote file that is missing locally.
+				uniqueIds.forEach((id) => delete plugin.settings.driveIdToPath[id]);
+
+				// The operation is finished as soon as Drive confirms the deletion. Waiting for
+				// the end of the push left `delete` entries behind (their ID mapping was already
+				// gone) whenever a later step failed, which is how the stale entries appear.
+				targets
+					.filter(([, id]) => Boolean(id))
+					.forEach(([path]) => {
+						delete plugin.settings.operations[path];
+						activityLogger.log(
+							'delete',
+							'Deleted file from Google Drive',
+							path,
+						);
+					});
 			}
-			deletes.forEach(([path]) => {
-				activityLogger.log('delete', 'Deleted file from Google Drive', path);
-			});
 		}
 
 		syncNotice.setMessage('Syncing (33%)');
