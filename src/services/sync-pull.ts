@@ -5,7 +5,7 @@
 
 import { Notice, TFile, TFolder } from 'obsidian';
 import type ObsidianGoogleDrive from '../main';
-import type { FileMetadata } from '../types';
+import type { Change, FileMetadata } from '../types';
 import {
 	batchAsync,
 	folderMimeType,
@@ -117,14 +117,24 @@ export const pull = async (
 			return false;
 		}
 
+		/**
+		 * A file removed from the Drive web UI is only moved to the trash, which the
+		 * changes feed reports as `removed: false` with `file.trashed: true`. Such files
+		 * are excluded from `searchFiles`, so ignoring the flag left the local copy in
+		 * place forever - and later local edits were pushed back into the trash, where
+		 * they are invisible.
+		 */
+		const isRemoteDeletion = ({ removed, file }: Change): boolean =>
+			removed || file?.trashed === true;
+
 		const removedPaths = Object.fromEntries(
 			changes
-				.filter(({ removed }) => removed)
+				.filter(isRemoteDeletion)
 				.map(({ fileId }) => [fileId, t.settings.driveIdToPath[fileId]]),
 		);
 
 		const deletions = changes
-			.filter(({ removed }) => removed)
+			.filter(isRemoteDeletion)
 			.map(({ fileId }) => {
 				const path = t.settings.driveIdToPath[fileId];
 				if (!path) return undefined;

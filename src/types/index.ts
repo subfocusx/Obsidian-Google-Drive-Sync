@@ -43,7 +43,8 @@ export interface QueryMatch {
 export interface Change {
 	kind: string;
 	removed: boolean;
-	file: FileMetadata;
+	/** Absent in the feed once the file is permanently deleted. */
+	file?: FileMetadata;
 	fileId: string;
 	time: string;
 }
