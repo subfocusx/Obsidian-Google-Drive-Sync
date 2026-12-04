@@ -115,7 +115,7 @@ describe('Drive batch deletion', () => {
 		expect(secondBody.match(/^DELETE /gm)).toHaveLength(1);
 	});
 
-	it('fails when any nested deletion fails', async () => {
+	it('treats files that are already gone as deleted', async () => {
 		requestUrl.mockResolvedValueOnce({
 			status: 200,
 			headers: {},
@@ -129,6 +129,24 @@ describe('Drive batch deletion', () => {
 
 		await expect(
 			drive.batchDelete(['file-1', 'missing-file']),
+		).resolves.toBe(true);
+	});
+
+	it('fails when any nested deletion fails', async () => {
+		requestUrl.mockResolvedValueOnce({
+			status: 200,
+			headers: {},
+			arrayBuffer: new ArrayBuffer(0),
+			json: {},
+			text: [
+				'HTTP/1.1 204 No Content',
+				'HTTP/1.1 403 Forbidden',
+			].join('\r\n'),
+		});
+		const drive = getDriveClient(createPlugin());
+
+		await expect(
+			drive.batchDelete(['file-1', 'forbidden-file']),
 		).resolves.toBeUndefined();
 	});
 });
