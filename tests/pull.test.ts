@@ -77,7 +77,13 @@ const createPlugin = () => {
 				async (): Promise<unknown[] | undefined> => [],
 			),
 			getChanges: vi.fn(
-				async (): Promise<{ removed: boolean; fileId: string }[]> => [],
+				async (): Promise<
+					{
+						removed: boolean;
+						fileId: string;
+						file?: Record<string, unknown>;
+					}[]
+				> => [],
 			),
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn(),
@@ -194,6 +200,55 @@ describe('pull', () => {
 			'missing.md': 'delete',
 			'config/plugins/example/data.json': 'modify',
 		});
+	});
+
+	it('trashes a local file that was moved to the Drive trash', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), { path: 'note.md' });
+		plugin.settings.driveIdToPath = { 'note-id': 'note.md' };
+		plugin.app.vault.getAbstractFileByPath.mockImplementation((path: string) =>
+			path === localNote.path ? localNote : null,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.adapter.stat.mockResolvedValue({ type: 'file' });
+		// Trashing from the Drive web UI is reported as `removed: false` + `trashed: true`.
+		plugin.drive.getChanges.mockResolvedValueOnce([
+			{
+				removed: false,
+				fileId: 'note-id',
+				file: { trashed: true, properties: { path: 'note.md' } },
+			},
+		]);
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.drive.deleteFilesMinimumOperations).toHaveBeenCalledWith([
+			localNote,
+		]);
+		expect(plugin.settings.driveIdToPath).toEqual({});
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('keeps the local file when a change record is only an update', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), { path: 'note.md' });
+		plugin.settings.driveIdToPath = { 'note-id': 'note.md' };
+		plugin.app.vault.getAbstractFileByPath.mockImplementation((path: string) =>
+			path === localNote.path ? localNote : null,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.drive.getChanges.mockResolvedValueOnce([
+			{
+				removed: false,
+				fileId: 'note-id',
+				file: { trashed: false, properties: { path: 'note.md' } },
+			},
+		]);
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.drive.deleteFilesMinimumOperations).not.toHaveBeenCalled();
+		expect(plugin.settings.driveIdToPath).toEqual({ 'note-id': 'note.md' });
 	});
 
 	it('uses the preserved ID mapping to trash a remotely deleted config file', async () => {
