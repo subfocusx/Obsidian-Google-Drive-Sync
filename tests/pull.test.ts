@@ -412,9 +412,9 @@ describe('pull', () => {
 						: null) as never,
 		);
 		plugin.app.vault.getAllLoadedFiles.mockReturnValue([folder, localOnly]);
-		plugin.drive.getChanges.mockResolvedValueOnce([
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
 			{ removed: true, fileId: 'folder-id' },
-		]);
+		] });
 
 		await expect(pull(plugin as never, true)).resolves.toBe(true);
 
@@ -440,10 +440,10 @@ describe('pull', () => {
 				(path === folder.path ? folder : path === child.path ? child : null) as never,
 		);
 		plugin.app.vault.getAllLoadedFiles.mockReturnValue([folder, child]);
-		plugin.drive.getChanges.mockResolvedValueOnce([
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
 			{ removed: true, fileId: 'folder-id' },
 			{ removed: true, fileId: 'child-id' },
-		]);
+		] });
 
 		await expect(pull(plugin as never, true)).resolves.toBe(true);
 
@@ -567,7 +567,7 @@ describe('pull', () => {
 				modifiedTime: '2026-12-04T06:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [] });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => remoteContent),
 		});
@@ -627,7 +627,7 @@ describe('pull', () => {
 				modifiedTime: '2026-12-04T06:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [] });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => sameContent),
 		});
