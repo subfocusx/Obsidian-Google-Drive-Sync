@@ -53,16 +53,19 @@ export const push = async (
 			return;
 		}
 
-		const operations = Object.entries(plugin.settings.operations);
+		const operations = Object.entries(plugin.settings.operations).filter(
+			// A pathless operation is legacy state created from Drive entries that do not
+			// belong to the vault file tree (see `isVaultEntry` in the pull service).
+			([path]) => path !== '',
+		);
 		const deletes = operations.filter(([_, op]) => op === 'delete');
 		const creates = operations.filter(([_, op]) => op === 'create');
 		const modifies = operations.filter(([_, op]) => op === 'modify');
 
 		const pathsToIds = Object.fromEntries(
-			Object.entries(plugin.settings.driveIdToPath).map(([id, path]) => [
-				path,
-				id,
-			]),
+			Object.entries(plugin.settings.driveIdToPath)
+				.filter(([, path]) => path !== '')
+				.map(([id, path]) => [path, id]),
 		);
 
 		const configOnDrive = await plugin.drive.searchFiles({
@@ -84,20 +87,30 @@ export const push = async (
 		);
 
 		if (deletes.length) {
-			const idsToDelete = deletes.map(([path]) => pathsToIds[path]);
+			const idsToDelete = deletes
+				.map(([path]) => pathsToIds[path])
+				// Deleting the vault folder on Drive would wipe every synced note.
+				.filter((id) => id !== plugin.settings.rootFolderId);
 			if (idsToDelete.some((id) => !id)) {
 				new Notice('Could not identify all Google Drive files to delete.');
 				return;
 			}
 
 			const uniqueIds = [...new Set(idsToDelete as string[])];
-			const deleteRequest = await plugin.drive.batchDelete(uniqueIds);
-			if (!deleteRequest) {
-				new Notice('An error occurred deleting Google Drive files.');
-				activityLogger.log('error', 'Failed to delete files on Google Drive');
-				return;
+			if (uniqueIds.length) {
+				const deleteRequest = await plugin.drive.batchDelete(uniqueIds);
+				if (!deleteRequest) {
+					new Notice('An error occurred deleting Google Drive files.');
+					activityLogger.log(
+						'error',
+						'Failed to delete files on Google Drive',
+					);
+					return;
+				}
+				uniqueIds.forEach((id) =>
+					delete plugin.settings.driveIdToPath[id],
+				);
 			}
-			uniqueIds.forEach((id) => delete plugin.settings.driveIdToPath[id]);
 			deletes.forEach(([path]) => {
 				activityLogger.log('delete', 'Deleted file from Google Drive', path);
 			});

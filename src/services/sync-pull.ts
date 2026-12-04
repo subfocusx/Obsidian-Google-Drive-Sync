@@ -35,6 +35,19 @@ export const pull = async (
 		const { vault } = t.app;
 		const adapter = vault.adapter;
 
+		/**
+		 * Tells whether a remote Drive entry belongs to the vault file tree.
+		 *
+		 * Entries without a `path` custom property are not vault files: the sync root folder
+		 * only carries `vault` metadata, and files dropped straight into the Drive folder have
+		 * no metadata at all. Because `unSplitPath` resolves both to an empty string, they used
+		 * to be recorded as `driveIdToPath[rootId] = ''` and then queued as
+		 * `operations[''] = 'delete'`, which made push try to delete the vault's root folder on
+		 * Drive and fail with "An error occurred deleting Google Drive files."
+		 */
+		const isVaultEntry = ({ id, properties }: FileMetadata): boolean =>
+			id !== t.settings.rootFolderId && unSplitPath(properties) !== '';
+
 		if (!t.accessToken.token) {
 			if (!(await refreshAccessToken(t))) {
 				new Notice('Failed to refresh access token. Please re-authenticate.');
@@ -43,7 +56,7 @@ export const pull = async (
 			}
 		}
 
-		const recentlyModified = await t.drive.searchFiles({
+		const remoteFiles = await t.drive.searchFiles({
 			include: ['id', 'modifiedTime', 'properties', 'mimeType'],
 			matches: [
 				{
@@ -53,15 +66,18 @@ export const pull = async (
 				},
 			],
 		});
-		if (!recentlyModified) {
+		if (!remoteFiles) {
 			new Notice('An error occurred fetching Google Drive files.');
 			t.abortSync(syncNotice);
 			return false;
 		}
 
+		const recentlyModified = remoteFiles.filter(isVaultEntry);
+
 		const cloudSet = new Set(
 			Object.values(t.settings.driveIdToPath).filter(
 				(path) =>
+					path !== '' &&
 					!path.startsWith(vault.configDir + '/') &&
 					path !== vault.configDir,
 			),
@@ -81,6 +97,12 @@ export const pull = async (
 		});
 
 		for (const path in t.settings.operations) {
+			if (!path) {
+				// Legacy state written before empty paths were filtered out.
+				delete t.settings.operations[path];
+				continue;
+			}
+
 			if (
 				path === vault.configDir ||
 				path.startsWith(vault.configDir + '/')
@@ -147,10 +169,9 @@ export const pull = async (
 		}
 
 		const pathToId = Object.fromEntries(
-			Object.entries(t.settings.driveIdToPath).map(([id, path]) => [
-				path,
-				id,
-			]),
+			Object.entries(t.settings.driveIdToPath)
+				.filter(([, path]) => path !== '')
+				.map(([id, path]) => [path, id]),
 		);
 
 		const updateMap = () => {

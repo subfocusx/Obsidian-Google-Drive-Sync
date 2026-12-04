@@ -495,10 +495,17 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 	};
 
 	const batchDelete = async (ids: string[]): Promise<boolean | undefined> => {
-		if (!ids.length) return true;
+		// The vault's root folder on Drive must never be deleted: `driveIdToPath` used to map
+		// it to the empty vault path, which turned it into a regular deletion candidate.
+		const targets = [
+			...new Set(
+				ids.filter((id) => Boolean(id) && id !== t.settings.rootFolderId),
+			),
+		];
+		if (!targets.length) return true;
 
-		for (let offset = 0; offset < ids.length; offset += 100) {
-			const batch = ids.slice(offset, offset + 100);
+		for (let offset = 0; offset < targets.length; offset += 100) {
+			const batch = targets.slice(offset, offset + 100);
 			const boundary = `batch_${crypto.randomUUID()}`;
 			const body =
 				batch

@@ -72,7 +72,10 @@ export const fixDrivePath = async (t: ObsidianGoogleDrive): Promise<void> => {
 		return;
 	}
 	const idToPath = Object.fromEntries(
-		driveFiles.map(({ id, properties }) => [id, unSplitPath(properties)]),
+		driveFiles
+			// Entries without a `path` property are not vault files (e.g. the sync root folder).
+			.filter(({ properties }) => unSplitPath(properties) !== '')
+			.map(({ id, properties }) => [id, unSplitPath(properties)]),
 	);
 	t.settings.driveIdToPath = idToPath;
 	t.settings.operations = {};

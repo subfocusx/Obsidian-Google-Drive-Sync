@@ -115,6 +115,24 @@ describe('Drive batch deletion', () => {
 		expect(secondBody.match(/^DELETE /gm)).toHaveLength(1);
 	});
 
+	it('never deletes the vault root folder on Google Drive', async () => {
+		const plugin = createPlugin() as {
+			settings: { rootFolderId: string };
+		};
+		plugin.settings.rootFolderId = 'root-id';
+		const drive = getDriveClient(plugin as never);
+
+		await expect(drive.batchDelete(['root-id'])).resolves.toBe(true);
+		await expect(
+			drive.batchDelete(['root-id', '', 'file-1']),
+		).resolves.toBe(true);
+
+		expect(requestUrl).toHaveBeenCalledOnce();
+		const request = requestUrl.mock.calls[0]?.[0] as { body: string };
+		expect(request.body).not.toContain('root-id');
+		expect(request.body).toContain('DELETE /drive/v3/files/file-1 HTTP/1.1');
+	});
+
 	it('fails when any nested deletion fails', async () => {
 		requestUrl.mockResolvedValueOnce({
 			status: 200,

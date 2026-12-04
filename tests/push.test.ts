@@ -177,6 +177,54 @@ describe('push', () => {
 		expect(plugin.endSync).toHaveBeenCalledWith(syncNotice, false);
 	});
 
+	it('never deletes the vault root folder on Google Drive', async () => {
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+		const drive = {
+			searchFiles: vi.fn(async () => []),
+			getChanges: vi.fn(async () => []),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async () => 'created-id'),
+			updateFile: vi.fn(async () => 'updated-id'),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: '.config',
+					adapter: { exists: vi.fn(async () => true) },
+					getAllLoadedFiles: vi.fn(() => []),
+					getAbstractFileByPath: vi.fn(() => null),
+					getFileByPath: vi.fn(() => null),
+					readBinary: vi.fn(async () => new ArrayBuffer(1)),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				rootFolderId: 'root-id',
+				// Legacy state: the vault root folder was mapped to the empty path.
+				operations: { '': 'delete' },
+				driveIdToPath: { 'root-id': '' },
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+		};
+
+		await push(plugin as never, true);
+
+		expect(drive.batchDelete).not.toHaveBeenCalled();
+		expect(plugin.settings.driveIdToPath).toHaveProperty('root-id');
+	});
+
 	it('encrypts notes before uploading when E2EE is enabled', async () => {
 		let uploadedBlob: Blob | undefined;
 		const drive = {

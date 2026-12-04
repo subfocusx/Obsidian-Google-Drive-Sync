@@ -64,6 +64,7 @@ const createPlugin = () => {
 		accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
 		app: { vault },
 		settings: {
+			rootFolderId: '',
 			lastSyncedAt: 0,
 			changesToken: 'changes',
 			driveIdToPath: {} as Record<string, string>,
@@ -130,6 +131,43 @@ describe('pull', () => {
 			'old.md': 'delete',
 			'renamed.md': 'create',
 		});
+	});
+
+	it('ignores Drive entries that do not carry a vault path', async () => {
+		const plugin = createPlugin();
+		plugin.settings.rootFolderId = 'root-id';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				// The sync root folder only carries `vault` metadata, no `path` property.
+				id: 'root-id',
+				mimeType: 'application/vnd.google-apps.folder',
+				properties: { vault: 'Test vault' },
+				modifiedTime: '2025-01-01T00:00:00.000Z',
+			},
+			{
+				// A file dropped straight into the Drive folder has no metadata at all.
+				id: 'stray-id',
+				mimeType: 'text/markdown',
+				properties: {},
+				modifiedTime: '2025-01-01T00:00:00.000Z',
+			},
+		]);
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({});
+		expect(plugin.settings.driveIdToPath).toEqual({});
+	});
+
+	it('drops legacy pathless operations instead of deleting the Drive root folder', async () => {
+		const plugin = createPlugin();
+		plugin.settings.rootFolderId = 'root-id';
+		plugin.settings.driveIdToPath = { 'root-id': '' };
+		plugin.settings.operations = { '': 'delete' };
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({});
 	});
 
 	it('cleans stale operations while preserving config operations', async () => {
