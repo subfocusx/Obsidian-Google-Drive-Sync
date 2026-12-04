@@ -18,6 +18,7 @@ import { refreshAccessToken } from './drive-agent';
 import { areHashesEqual, computeMd5 } from './sync/hash-service';
 import { resolveConflictCopy } from './sync/conflict-manager';
 import { activityLogger } from './sync/activity-log-service';
+import { isPathExcluded, parseExclusionPatterns } from './sync/exclusion';
 import { decryptData, isEncrypted } from './crypto/crypto-service';
 
 export const pull = async (
@@ -35,6 +36,7 @@ export const pull = async (
 		const { vault } = t.app;
 		const adapter = vault.adapter;
 
+
 		/**
 		 * Tells whether a remote Drive entry belongs to the vault file tree.
 		 *
@@ -47,6 +49,17 @@ export const pull = async (
 		 */
 		const isVaultEntry = ({ id, properties }: FileMetadata): boolean =>
 			id !== t.settings.rootFolderId && unSplitPath(properties) !== '';
+
+
+		// Exclusion patterns used to be honoured by the local vault event handlers only,
+		// so excluded paths were still downloaded from Drive (and remote copies of them
+		// could even be deleted when they were missing locally).
+		const exclusionPatterns = parseExclusionPatterns(
+			t.settings.excludedPatterns || '',
+		);
+		const isSyncedPath = (path: string): boolean =>
+			!isPathExcluded(path, exclusionPatterns);
+
 
 		if (!t.accessToken.token) {
 			if (!(await refreshAccessToken(t))) {
@@ -75,13 +88,15 @@ export const pull = async (
 			t.abortSync(syncNotice);
 			return false;
 		}
-
-		const recentlyModified = remoteFiles.filter(isVaultEntry);
+		const recentlyModified = remoteFiles
+			.filter(isVaultEntry)
+			.filter(({ properties }) => isSyncedPath(unSplitPath(properties)));
 
 		const cloudSet = new Set(
 			Object.values(t.settings.driveIdToPath).filter(
 				(path) =>
 					path !== '' &&
+					isSyncedPath(path) &&
 					!path.startsWith(vault.configDir + '/') &&
 					path !== vault.configDir,
 			),
@@ -91,7 +106,7 @@ export const pull = async (
 			vault
 				.getAllLoadedFiles()
 				.map((file) => file.path)
-				.filter((path) => path !== '/'),
+				.filter((path) => path !== '/' && isSyncedPath(path)),
 		);
 
 		cloudSet.forEach((path) => {
@@ -103,6 +118,12 @@ export const pull = async (
 		for (const path in t.settings.operations) {
 			if (!path) {
 				// Legacy state written before empty paths were filtered out.
+				delete t.settings.operations[path];
+				continue;
+			}
+
+			if (!isSyncedPath(path)) {
+				// Excluded paths must never be queued for upload.
 				delete t.settings.operations[path];
 				continue;
 			}
