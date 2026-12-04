@@ -65,6 +65,7 @@ const createPlugin = () => {
 		app: { vault },
 		settings: {
 			lastSyncedAt: 0,
+			excludedPatterns: '',
 			changesToken: 'changes',
 			driveIdToPath: {} as Record<string, string>,
 			operations: {} as Record<string, 'create' | 'delete' | 'modify'>,
@@ -129,6 +130,55 @@ describe('pull', () => {
 		expect(plugin.settings.operations).toEqual({
 			'old.md': 'delete',
 			'renamed.md': 'create',
+		});
+	});
+
+	it('never downloads or deletes excluded remote paths', async () => {
+		const plugin = createPlugin();
+		plugin.settings.excludedPatterns = 'journal/\n*.tmp';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'excluded-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'journal/secret.md' },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+			{
+				id: 'kept-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'notes/kept.md' },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => new ArrayBuffer(2)),
+		});
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.upsertFile).toHaveBeenCalledOnce();
+		expect(plugin.upsertFile).toHaveBeenCalledWith(
+			'notes/kept.md',
+			expect.any(ArrayBuffer),
+			'2026-12-04T06:00:00.000Z',
+		);
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('does not queue an excluded local file for upload', async () => {
+		const plugin = createPlugin();
+		plugin.settings.excludedPatterns = 'journal/';
+		const excluded = Object.assign(new TFile(), { path: 'journal/draft.md' });
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([
+			excluded,
+			Object.assign(new TFile(), { path: 'notes/kept.md' }),
+		]);
+		plugin.settings.operations = { 'journal/draft.md': 'create' };
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({
+			'notes/kept.md': 'create',
 		});
 	});
 
