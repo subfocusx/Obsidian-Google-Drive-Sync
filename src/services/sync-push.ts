@@ -148,6 +148,7 @@ export const push = async (
 						);
 					});
 			}
+
 		}
 
 		syncNotice.setMessage('Syncing (33%)');
@@ -190,6 +191,7 @@ export const push = async (
 
 							plugin.settings.driveIdToPath[id] = folder.path;
 							pathsToIds[folder.path] = id;
+							delete plugin.settings.operations[folder.path];
 						}),
 					);
 				}
@@ -231,6 +233,7 @@ export const push = async (
 					);
 
 					plugin.settings.driveIdToPath[id] = note.path;
+					delete plugin.settings.operations[note.path];
 					activityLogger.log('push', 'Uploaded new note to Google Drive', note.path);
 				}),
 			);
@@ -272,6 +275,7 @@ export const push = async (
 					}
 
 					completed++;
+					delete plugin.settings.operations[file.path];
 					activityLogger.log('push', 'Updated note on Google Drive', file.path);
 					syncNotice.setMessage(
 						getSyncMessage(66, 99, completed, files.length),
@@ -360,9 +364,15 @@ export const push = async (
 		// SECURITY NOTE: We deliberately DO NOT upload google-drive-sync-plus/data.json!
 		// Settings contain sensitive OAuth tokens and device-local state.
 
-		plugin.settings.operations = {};
+		// Operations are removed one by one as their file is uploaded or deleted.
+		// Anything still queued here failed during this run and is retried by the
+		// next automatic push instead of being silently forgotten.
 
 		if (!(await plugin.endSync(syncNotice, false))) return;
+
+		if (Object.keys(plugin.settings.operations).length) {
+			plugin.resumeAutoPushIfNeeded();
+		}
 
 		activityLogger.log('info', 'Push synchronization completed successfully');
 		new Notice('Sync complete!');

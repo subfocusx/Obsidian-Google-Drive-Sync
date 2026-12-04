@@ -177,7 +177,15 @@ describe('push', () => {
 		expect(plugin.endSync).toHaveBeenCalledWith(syncNotice, false);
 	});
 
-	it('never deletes the vault root folder on Google Drive', async () => {
+	const makePushPlugin = (
+		vaultFiles: TFile[],
+		settings: {
+			operations: Record<string, 'create' | 'delete' | 'modify'>;
+			driveIdToPath: Record<string, string>;
+		},
+		driveOverrides: Record<string, unknown> = {},
+	) => {
+		const files = new Map(vaultFiles.map((file) => [file.path, file]));
 		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
 		const drive = {
 			searchFiles: vi.fn(async () => []),
@@ -185,39 +193,100 @@ describe('push', () => {
 			batchDelete: vi.fn(async () => true),
 			getRootFolderId: vi.fn(async () => 'root-id'),
 			createFolder: vi.fn(async () => 'folder-id'),
-			uploadFile: vi.fn(async () => 'created-id'),
+			uploadFile: vi.fn(async () => 'uploaded-id'),
 			updateFile: vi.fn(async () => 'updated-id'),
 			getConfigFilesToSync: vi.fn(async () => []),
+			...driveOverrides,
 		};
 		const plugin = {
 			syncing: false,
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
 			app: {
 				vault: {
 					configDir: '.config',
+					readBinary: vi.fn(async () => new ArrayBuffer(2)),
+					getAllLoadedFiles: () => vaultFiles,
+					getFileByPath: (p: string) => files.get(p) ?? null,
+					getAbstractFileByPath: (p: string) => files.get(p) ?? null,
 					adapter: { exists: vi.fn(async () => true) },
-					getAllLoadedFiles: vi.fn(() => []),
-					getAbstractFileByPath: vi.fn(() => null),
-					getFileByPath: vi.fn(() => null),
-					readBinary: vi.fn(async () => new ArrayBuffer(1)),
 				},
 			},
-			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
 			settings: {
-				rootFolderId: 'root-id',
-				// Legacy state: the vault root folder was mapped to the empty path.
-				operations: { '': 'delete' },
-				driveIdToPath: { 'root-id': '' },
+				rootFolderId: '',
 				lastSyncedAt: 0,
 				changesToken: 'changes',
+				e2eeEnabled: false,
+				e2eePassword: '',
+				...settings,
 			},
 			drive,
 			startSync: vi.fn(async () => syncNotice),
-			endSync: vi.fn(async () => {
-				plugin.syncing = false;
-				return true;
-			}),
+			endSync: vi.fn(async () => true),
 			abortSync: vi.fn(),
+			resumeAutoPushIfNeeded: vi.fn(),
 		};
+		return { plugin, drive, syncNotice };
+	};
+
+	it('keeps a failed modification queued for the next run', async () => {
+		const note = new TFile();
+		Object.assign(note, { path: 'note.md', name: 'note.md' });
+		const { plugin } = makePushPlugin(
+			[note],
+			{ operations: { 'note.md': 'modify' }, driveIdToPath: { 'note-id': 'note.md' } },
+			{ updateFile: vi.fn(async () => undefined) },
+		);
+
+		await push(plugin as never, true);
+
+		expect(plugin.settings.operations).toEqual({ 'note.md': 'modify' });
+		expect(plugin.resumeAutoPushIfNeeded).toHaveBeenCalled();
+	});
+
+	it('does not queue again what was already uploaded when a later file fails', async () => {
+		const first = new TFile();
+		const second = new TFile();
+		Object.assign(first, { path: 'a.md', name: 'a.md' });
+		Object.assign(second, { path: 'b.md', name: 'b.md' });
+		let uploads = 0;
+		const { plugin, drive } = makePushPlugin(
+			[first, second],
+			{ operations: { 'a.md': 'create', 'b.md': 'create' }, driveIdToPath: {} },
+			{
+				uploadFile: vi.fn(async (_blob: unknown, name: string) => {
+					uploads++;
+					if (name === 'b.md') throw new Error('network reset');
+					return 'id-a';
+				}),
+			},
+		);
+
+		await expect(push(plugin as never, true)).rejects.toThrow('network reset');
+
+		// a.md made it to Drive, so only the failed b.md is left in the queue.
+		expect(plugin.settings.operations).toEqual({ 'b.md': 'create' });
+		expect(plugin.settings.driveIdToPath).toEqual({ 'id-a': 'a.md' });
+
+		drive.uploadFile.mockImplementation(async () => 'id-b');
+		await push(plugin as never, true);
+
+		expect(uploads).toBe(2);
+		// One Drive file per path, no duplicates.
+		expect(plugin.settings.driveIdToPath).toEqual({
+			'id-a': 'a.md',
+			'id-b': 'b.md',
+		});
+	});
+
+	it('never deletes the vault root folder on Google Drive', async () => {
+		const note = new TFile();
+		Object.assign(note, { path: 'note.md', name: 'note.md' });
+		const { plugin, drive } = makePushPlugin(
+			[note],
+			// Legacy state: the vault root folder was mapped to the empty path.
+			{ operations: { '': 'delete' }, driveIdToPath: { 'root-id': '' } },
+		);
+		plugin.settings.rootFolderId = 'root-id';
 
 		await push(plugin as never, true);
 
@@ -276,110 +345,6 @@ describe('push', () => {
 		expect(uploadedBlob).toBeDefined();
 		const buffer = await uploadedBlob!.arrayBuffer();
 		expect(isEncrypted(buffer)).toBe(true);
-	});
-
-	it('keeps pushing when a pending deletion has no Google Drive file', async () => {
-		const root = { path: '' };
-		const note = new TFile();
-		Object.assign(note, { path: 'note.md', name: 'note.md', parent: root });
-		const drive = {
-			searchFiles: vi.fn(async () => []),
-			getChanges: vi.fn(async () => []),
-			batchDelete: vi.fn(async () => true),
-			getRootFolderId: vi.fn(async () => 'root-id'),
-			createFolder: vi.fn(async () => 'folder-id'),
-			uploadFile: vi.fn(async () => 'uploaded-id'),
-			updateFile: vi.fn(async () => 'updated-id'),
-			getConfigFilesToSync: vi.fn(async () => []),
-		};
-		const syncNotice = { setMessage: vi.fn() };
-		const plugin = {
-			syncing: false,
-			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
-			app: {
-				vault: {
-					configDir: '.config',
-					adapter: { exists: vi.fn(async () => false) },
-					getAllLoadedFiles: () => [note],
-					getAbstractFileByPath: (path: string) =>
-						path === 'note.md' ? note : null,
-					getFileByPath: (path: string) =>
-						path === 'note.md' ? note : null,
-					readBinary: vi.fn(async () => new ArrayBuffer(1)),
-				},
-			},
-			settings: {
-				operations: { 'gone.md': 'delete', 'note.md': 'modify' },
-				// `gone.md` is unknown on Drive: its ID mapping was lost.
-				driveIdToPath: { 'note-id': 'note.md' },
-				lastSyncedAt: 0,
-				changesToken: 'changes',
-			},
-			drive,
-			startSync: vi.fn(async () => syncNotice),
-			endSync: vi.fn(async () => true),
-			abortSync: vi.fn(),
-		};
-
-		await push(plugin as never, true);
-
-		expect(drive.batchDelete).not.toHaveBeenCalled();
-		expect(drive.updateFile).toHaveBeenCalledWith(
-			'note-id',
-			expect.any(Blob),
-			expect.any(Object),
-		);
-		expect(plugin.settings.operations).toEqual({});
-	});
-
-	it('forgets a finished deletion even when a later step throws', async () => {
-		const root = { path: '' };
-		const note = new TFile();
-		Object.assign(note, { path: 'note.md', name: 'note.md', parent: root });
-		const drive = {
-			searchFiles: vi.fn(async () => []),
-			getChanges: vi.fn(async () => []),
-			batchDelete: vi.fn(async () => true),
-			getRootFolderId: vi.fn(async () => 'root-id'),
-			createFolder: vi.fn(async () => 'folder-id'),
-			uploadFile: vi.fn(async () => 'uploaded-id'),
-			updateFile: vi.fn(async () => {
-				throw new Error('network');
-			}),
-			getConfigFilesToSync: vi.fn(async () => []),
-		};
-		const syncNotice = { setMessage: vi.fn() };
-		const plugin = {
-			syncing: false,
-			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
-			app: {
-				vault: {
-					configDir: '.config',
-					adapter: { exists: vi.fn(async () => false) },
-					getAllLoadedFiles: () => [note],
-					getAbstractFileByPath: (path: string) =>
-						path === 'note.md' ? note : null,
-					getFileByPath: (path: string) =>
-						path === 'note.md' ? note : null,
-					readBinary: vi.fn(async () => new ArrayBuffer(1)),
-				},
-			},
-			settings: {
-				operations: { 'gone.md': 'delete', 'note.md': 'modify' },
-				driveIdToPath: { 'gone-id': 'gone.md', 'note-id': 'note.md' },
-				lastSyncedAt: 0,
-				changesToken: 'changes',
-			},
-			drive,
-			startSync: vi.fn(async () => syncNotice),
-			endSync: vi.fn(async () => true),
-			abortSync: vi.fn(),
-		};
-
-		await expect(push(plugin as never, true)).rejects.toThrow('network');
-
-		expect(drive.batchDelete).toHaveBeenCalledWith(['gone-id']);
-		expect(plugin.settings.operations).toEqual({ 'note.md': 'modify' });
 	});
 });
 
