@@ -84,23 +84,56 @@ export const push = async (
 		);
 
 		if (deletes.length) {
-			const idsToDelete = deletes.map(([path]) => pathsToIds[path]);
-			if (idsToDelete.some((id) => !id)) {
-				new Notice('Could not identify all Google Drive files to delete.');
-				return;
-			}
+			// A deletion whose Drive file is unknown (the ID mapping was lost, or the file was
+			// already removed elsewhere) has nothing to delete remotely. Dropping it keeps the
+			// push alive: aborting the whole push here silently discarded every pending
+			// create/modify, so a single stale entry froze the vault forever.
+			const targets = deletes.map(
+				([path]) => [path, pathsToIds[path]] as const,
+			);
+			const uniqueIds = [
+				...new Set(
+					targets
+						.map(([, id]) => id)
+						.filter((id): id is string => Boolean(id)),
+				),
+			];
 
-			const uniqueIds = [...new Set(idsToDelete as string[])];
-			const deleteRequest = await plugin.drive.batchDelete(uniqueIds);
-			if (!deleteRequest) {
-				new Notice('An error occurred deleting Google Drive files.');
-				activityLogger.log('error', 'Failed to delete files on Google Drive');
-				return;
+			targets
+				.filter(([, id]) => !id)
+				.forEach(([path]) => {
+					delete plugin.settings.operations[path];
+					activityLogger.log(
+						'delete',
+						'Skipped deletion, file not found on Google Drive',
+						path,
+					);
+				});
+
+			if (uniqueIds.length) {
+				const deleteRequest = await plugin.drive.batchDelete(uniqueIds);
+				if (!deleteRequest) {
+					new Notice('An error occurred deleting Google Drive files.');
+					activityLogger.log('error', 'Failed to delete files on Google Drive');
+					return;
+				}
+
+				uniqueIds.forEach((id) => delete plugin.settings.driveIdToPath[id]);
+
+				// The operation is finished as soon as Drive confirms the deletion. Waiting for
+				// the end of the push left `delete` entries behind (their ID mapping was already
+				// gone) whenever a later step failed, which is how the stale entries above appear.
+				targets
+					.filter(([, id]) => Boolean(id))
+					.forEach(([path]) => {
+						delete plugin.settings.operations[path];
+						activityLogger.log(
+							'delete',
+							'Deleted file from Google Drive',
+							path,
+						);
+					});
 			}
-			uniqueIds.forEach((id) => delete plugin.settings.driveIdToPath[id]);
-			deletes.forEach(([path]) => {
-				activityLogger.log('delete', 'Deleted file from Google Drive', path);
-			});
 		}
 
 		syncNotice.setMessage('Syncing (33%)');

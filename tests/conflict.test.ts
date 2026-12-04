@@ -55,4 +55,66 @@ describe('Conflict Manager', () => {
 		);
 		expect(notices[0]).toContain('Conflict detected on "Project.md"');
 	});
+
+	it('reuses an existing identical conflict copy instead of duplicating it', async () => {
+		const content = new TextEncoder().encode('remote content').buffer;
+		const existing = {
+			path: 'Work/Project (Conflict 2026-11-26 153000).md',
+			name: 'Project (Conflict 2026-11-26 153000).md',
+			parent: { path: 'Work' },
+			stat: { size: content.byteLength },
+		};
+		const createFile = vi.fn(async () => undefined);
+		const plugin = {
+			createFile,
+			app: {
+				vault: {
+					getFiles: () => [existing],
+					readBinary: async () => content,
+				},
+			},
+		} as never;
+
+		const conflictPath = await resolveConflictCopy(
+			plugin,
+			'Work/Project.md',
+			content,
+			'2026-11-26T15:30:00Z',
+		);
+
+		expect(conflictPath).toBe(existing.path);
+		expect(createFile).not.toHaveBeenCalled();
+		expect(notices).toHaveLength(0);
+	});
+
+	it('creates a new copy when the existing conflict copy holds other content', async () => {
+		const content = new TextEncoder().encode('remote content').buffer;
+		const existing = {
+			path: 'Work/Project (Conflict 2026-11-26 153000).md',
+			name: 'Project (Conflict 2026-11-26 153000).md',
+			parent: { path: 'Work' },
+			stat: { size: content.byteLength },
+		};
+		const createFile = vi.fn(async () => undefined);
+		const plugin = {
+			createFile,
+			app: {
+				vault: {
+					getFiles: () => [existing],
+					readBinary: async () =>
+						new TextEncoder().encode('other content!').buffer,
+				},
+			},
+		} as never;
+
+		const conflictPath = await resolveConflictCopy(
+			plugin,
+			'Work/Project.md',
+			content,
+			'2026-11-26T15:30:00Z',
+		);
+
+		expect(conflictPath).not.toBe(existing.path);
+		expect(createFile).toHaveBeenCalledTimes(1);
+	});
 });

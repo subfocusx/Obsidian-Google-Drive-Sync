@@ -229,6 +229,110 @@ describe('push', () => {
 		const buffer = await uploadedBlob!.arrayBuffer();
 		expect(isEncrypted(buffer)).toBe(true);
 	});
+
+	it('keeps pushing when a pending deletion has no Google Drive file', async () => {
+		const root = { path: '' };
+		const note = new TFile();
+		Object.assign(note, { path: 'note.md', name: 'note.md', parent: root });
+		const drive = {
+			searchFiles: vi.fn(async () => []),
+			getChanges: vi.fn(async () => []),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async () => 'uploaded-id'),
+			updateFile: vi.fn(async () => 'updated-id'),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const syncNotice = { setMessage: vi.fn() };
+		const plugin = {
+			syncing: false,
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			app: {
+				vault: {
+					configDir: '.config',
+					adapter: { exists: vi.fn(async () => false) },
+					getAllLoadedFiles: () => [note],
+					getAbstractFileByPath: (path: string) =>
+						path === 'note.md' ? note : null,
+					getFileByPath: (path: string) =>
+						path === 'note.md' ? note : null,
+					readBinary: vi.fn(async () => new ArrayBuffer(1)),
+				},
+			},
+			settings: {
+				operations: { 'gone.md': 'delete', 'note.md': 'modify' },
+				// `gone.md` is unknown on Drive: its ID mapping was lost.
+				driveIdToPath: { 'note-id': 'note.md' },
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => true),
+			abortSync: vi.fn(),
+		};
+
+		await push(plugin as never, true);
+
+		expect(drive.batchDelete).not.toHaveBeenCalled();
+		expect(drive.updateFile).toHaveBeenCalledWith(
+			'note-id',
+			expect.any(Blob),
+			expect.any(Object),
+		);
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('forgets a finished deletion even when a later step throws', async () => {
+		const root = { path: '' };
+		const note = new TFile();
+		Object.assign(note, { path: 'note.md', name: 'note.md', parent: root });
+		const drive = {
+			searchFiles: vi.fn(async () => []),
+			getChanges: vi.fn(async () => []),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async () => 'uploaded-id'),
+			updateFile: vi.fn(async () => {
+				throw new Error('network');
+			}),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const syncNotice = { setMessage: vi.fn() };
+		const plugin = {
+			syncing: false,
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			app: {
+				vault: {
+					configDir: '.config',
+					adapter: { exists: vi.fn(async () => false) },
+					getAllLoadedFiles: () => [note],
+					getAbstractFileByPath: (path: string) =>
+						path === 'note.md' ? note : null,
+					getFileByPath: (path: string) =>
+						path === 'note.md' ? note : null,
+					readBinary: vi.fn(async () => new ArrayBuffer(1)),
+				},
+			},
+			settings: {
+				operations: { 'gone.md': 'delete', 'note.md': 'modify' },
+				driveIdToPath: { 'gone-id': 'gone.md', 'note-id': 'note.md' },
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => true),
+			abortSync: vi.fn(),
+		};
+
+		await expect(push(plugin as never, true)).rejects.toThrow('network');
+
+		expect(drive.batchDelete).toHaveBeenCalledWith(['gone-id']);
+		expect(plugin.settings.operations).toEqual({ 'note.md': 'modify' });
+	});
 });
 
 describe('ConfirmUndoModal', () => {

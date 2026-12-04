@@ -6,7 +6,11 @@
 
 import { Notice } from 'obsidian';
 import type ObsidianGoogleDrive from '../../main';
+import { computeMd5 } from './hash-service';
 import { activityLogger } from './activity-log-service';
+
+/** Filename suffix produced by {@link formatConflictPath}. */
+const CONFLICT_COPY_SUFFIX = / \(Conflict \d{4}-\d{2}-\d{2} \d{6}\)(\.[^/.]+)?$/;
 
 /**
  * Generates a timestamped conflict file path.
@@ -41,6 +45,39 @@ export const formatConflictPath = (
 };
 
 /**
+ * Looks for an already existing conflict copy of the same note that holds exactly the
+ * given remote content.
+ *
+ * @param plugin - Plugin instance.
+ * @param originalPath - Relative path of the conflicting file.
+ * @param remoteContent - Binary content downloaded from Google Drive.
+ * @returns Path of an identical conflict copy, or undefined when none matches.
+ */
+export const findIdenticalConflictCopy = async (
+	plugin: ObsidianGoogleDrive,
+	originalPath: string,
+	remoteContent: ArrayBuffer,
+): Promise<string | undefined> => {
+	const files = plugin.app?.vault?.getFiles?.() ?? [];
+	const lastSlash = originalPath.lastIndexOf('/');
+	const dir = lastSlash === -1 ? '' : originalPath.slice(0, lastSlash);
+	const filename = lastSlash === -1 ? originalPath : originalPath.slice(lastSlash + 1);
+	const remoteHash = computeMd5(remoteContent);
+
+	for (const file of files) {
+		if ((file.parent?.path ?? '') !== dir) continue;
+		if (!CONFLICT_COPY_SUFFIX.test(file.name)) continue;
+		if (file.name.replace(CONFLICT_COPY_SUFFIX, '$1') !== filename) continue;
+		if (file.stat?.size !== remoteContent.byteLength) continue;
+
+		const existing = await plugin.app.vault.readBinary(file);
+		if (computeMd5(existing) === remoteHash) return file.path;
+	}
+
+	return undefined;
+};
+
+/**
  * Resolves a file conflict by keeping the local file as-is and writing
  * the competing remote content to a newly generated conflict file.
  *
@@ -56,6 +93,23 @@ export const resolveConflictCopy = async (
 	remoteContent: ArrayBuffer,
 	remoteModifiedTime?: string | number | Date,
 ): Promise<string> => {
+	// The conflicting remote version does not change between two syncs, so re-running pull
+	// used to duplicate the same untouched copy over and over (one file per sync, with the
+	// same text). Reuse the copy that already holds this content instead.
+	const existingCopy = await findIdenticalConflictCopy(
+		plugin,
+		originalPath,
+		remoteContent,
+	);
+	if (existingCopy) {
+		activityLogger.log(
+			'conflict',
+			`Conflict copy already saved as "${existingCopy}"`,
+			originalPath,
+		);
+		return existingCopy;
+	}
+
 	const conflictPath = formatConflictPath(originalPath);
 	await plugin.createFile(conflictPath, remoteContent, remoteModifiedTime);
 
