@@ -9,7 +9,10 @@ import type ObsidianGoogleDrive from '../../main';
 import { computeMd5 } from './hash-service';
 import { activityLogger } from './activity-log-service';
 
-/** Filename suffix produced by {@link formatConflictPath}. */
+/**
+ * Matches the ` (Conflict YYYY-MM-DD HHMMSS)` marker inserted by {@link formatConflictPath},
+ * capturing the original extension so the marker can be stripped without losing it.
+ */
 const CONFLICT_COPY_SUFFIX = / \(Conflict \d{4}-\d{2}-\d{2} \d{6}\)(\.[^/.]+)?$/;
 
 /**
@@ -64,10 +67,14 @@ export const findIdenticalConflictCopy = async (
 	const filename = lastSlash === -1 ? originalPath : originalPath.slice(lastSlash + 1);
 	const remoteHash = computeMd5(remoteContent);
 
+	// Only copies sitting next to the original file and carrying its exact name are
+	// candidates; everything else in the vault is irrelevant to this conflict.
 	for (const file of files) {
 		if ((file.parent?.path ?? '') !== dir) continue;
 		if (!CONFLICT_COPY_SUFFIX.test(file.name)) continue;
 		if (file.name.replace(CONFLICT_COPY_SUFFIX, '$1') !== filename) continue;
+
+		// Size check first: reading and hashing every copy is the expensive part.
 		if (file.stat?.size !== remoteContent.byteLength) continue;
 
 		const existing = await plugin.app.vault.readBinary(file);
@@ -95,7 +102,8 @@ export const resolveConflictCopy = async (
 ): Promise<string> => {
 	// The conflicting remote version does not change between two syncs, so re-running pull
 	// used to duplicate the same untouched copy over and over (one file per sync, with the
-	// same text). Reuse the copy that already holds this content instead.
+	// same text). Reuse the copy that already holds this content instead; a copy holding a
+	// different remote version is left alone and a new one is written below.
 	const existingCopy = await findIdenticalConflictCopy(
 		plugin,
 		originalPath,

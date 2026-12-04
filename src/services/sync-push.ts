@@ -88,9 +88,14 @@ export const push = async (
 			// already removed elsewhere) has nothing to delete remotely. Dropping it keeps the
 			// push alive: aborting the whole push here silently discarded every pending
 			// create/modify, so a single stale entry froze the vault forever.
+
+			// Pair every queued deletion with the Drive ID that is supposed to hold it.
 			const targets = deletes.map(
 				([path]) => [path, pathsToIds[path]] as const,
 			);
+
+			// One Drive file can be referenced by more than one entry (a folder and a path that
+			// was queued twice), and the batch endpoint only needs each ID once.
 			const uniqueIds = [
 				...new Set(
 					targets
@@ -118,6 +123,8 @@ export const push = async (
 					return;
 				}
 
+				// Drop the ID mapping first: the file no longer exists on Drive, so any later
+				// pull must not treat it as a remote file that is missing locally.
 				uniqueIds.forEach((id) => delete plugin.settings.driveIdToPath[id]);
 
 				// The operation is finished as soon as Drive confirms the deletion. Waiting for
