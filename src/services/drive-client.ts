@@ -535,9 +535,15 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				result.matchAll(/HTTP\/1\.1 (\d{3})/g),
 				(match) => Number(match[1]),
 			);
+			// `404 Not Found` means the file is already gone (deleted from another device,
+			// or removed by hand in Drive). The deletion goal is met, so it must not fail
+			// the whole push and block every other pending change.
 			if (
 				statuses.length !== batch.length ||
-				statuses.some((status) => status < 200 || status >= 300)
+				statuses.some(
+					(status) =>
+						status !== 404 && (status < 200 || status >= 300),
+				)
 			) {
 				return undefined;
 			}
