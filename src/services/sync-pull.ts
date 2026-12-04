@@ -257,8 +257,11 @@ export const pull = async (
 					completed++;
 
 					if (localFile && operation === 'create') {
+						// The file exists on both sides, so the local copy is not necessarily the
+						// winner: assuming it is overwrites the remote version without any trace,
+						// which happens on every device that creates the same daily note. Fall
+						// through to the regular conflict handling below instead.
 						t.settings.operations[path] = 'modify';
-						return;
 					}
 
 					let content = await t.drive
@@ -280,7 +283,10 @@ export const pull = async (
 						}
 					}
 
-					if (localFile && operation === 'modify') {
+					if (
+						localFile &&
+						t.settings.operations[path] === 'modify'
+					) {
 						let localContent: ArrayBuffer | undefined = undefined;
 						try {
 							if (localFile instanceof TFile) {

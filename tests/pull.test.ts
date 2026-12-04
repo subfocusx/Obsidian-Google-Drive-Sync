@@ -84,6 +84,9 @@ const createPlugin = () => {
 		abortSync: vi.fn(),
 		endSync: vi.fn(async () => true),
 		createFolder: vi.fn(),
+		createFile: vi.fn(
+			async (_path: string, _content: ArrayBuffer) => undefined,
+		),
 		modifyFile: vi.fn(),
 		upsertFile: vi.fn(),
 	};
@@ -323,6 +326,76 @@ describe('pull', () => {
 
 		// Must not write encrypted garbage to vault!
 		expect(plugin.upsertFile).not.toHaveBeenCalled();
+	});
+
+	it('writes a conflict copy instead of overwriting a remote file created at the same path', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), {
+			path: 'Daily/2026-12-04.md',
+		});
+		const localContent = new TextEncoder().encode('# Local log entry').buffer;
+		const remoteContent = new TextEncoder().encode('# Remote log entry').buffer;
+
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.getFileByPath.mockReturnValue(localNote);
+		plugin.app.vault.readBinary.mockResolvedValue(localContent);
+		plugin.settings.operations[localNote.path] = 'create';
+
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-note-id',
+				mimeType: 'text/markdown',
+				properties: { path: localNote.path },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => remoteContent),
+		});
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).toHaveBeenCalledOnce();
+		const [conflictPath, content] = plugin.createFile.mock.calls[0]!;
+		expect(conflictPath).toMatch(
+			/^Daily\/2026-12-04 \(Conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/,
+		);
+		expect(content).toBe(remoteContent);
+		// The local entry is still pending, it will be pushed as an update.
+		expect(plugin.settings.operations[localNote.path]).toBe('modify');
+	});
+
+	it('keeps a local create when the remote copy has the same content', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), {
+			path: 'Daily/2026-12-04.md',
+		});
+		const sameContent = new TextEncoder().encode('# Same note').buffer;
+
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.getFileByPath.mockReturnValue(localNote);
+		plugin.app.vault.readBinary.mockResolvedValue(sameContent);
+		plugin.settings.operations[localNote.path] = 'create';
+
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-note-id',
+				mimeType: 'text/markdown',
+				properties: { path: localNote.path },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => sameContent),
+		});
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.upsertFile).not.toHaveBeenCalled();
+		expect(plugin.settings.operations[localNote.path]).toBeUndefined();
 	});
 
 	it('skips non-downloadable Google Docs Editors files and does not call getFile', async () => {
