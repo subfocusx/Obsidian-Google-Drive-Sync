@@ -366,6 +366,29 @@ describe('pull', () => {
 		expect(plugin.settings.operations[localNote.path]).toBe('modify');
 	});
 
+	it('does not create a conflict copy when the local path is a folder', async () => {
+		const plugin = createPlugin();
+		plugin.settings.operations['Folder/note.md'] = 'create';
+		plugin.app.vault.getFileByPath.mockReturnValue(null);
+		plugin.app.vault.adapter.stat.mockResolvedValue({ type: 'folder' });
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'Folder/note.md' },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => new ArrayBuffer(2)),
+		});
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.upsertFile).toHaveBeenCalledOnce();
+	});
+
 	it('keeps a local create when the remote copy has the same content', async () => {
 		const plugin = createPlugin();
 		const localNote = Object.assign(new TFile(), {

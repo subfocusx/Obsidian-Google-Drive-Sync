@@ -250,8 +250,11 @@ export const pull = async (
 			await batchAsync(
 				newNotes.map((file: FileMetadata) => async () => {
 					const path = unSplitPath(file.properties);
+					// `adapter.exists()` is also true for folders, which cannot be compared
+					// with a file payload; only treat real files as a local counterpart.
 					const localFile =
-						vault.getFileByPath(path) || (await adapter.exists(path));
+						vault.getFileByPath(path) ||
+						(await adapter.stat(path))?.type === 'file';
 					const operation = t.settings.operations[path];
 
 					completed++;
