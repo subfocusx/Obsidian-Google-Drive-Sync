@@ -62,9 +62,13 @@ const createPlugin = () => {
 	};
 	return {
 		accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+		syncWindowStartedAt: undefined as number | undefined,
+		pendingChangesToken: undefined as string | undefined,
 		app: { vault },
 		settings: {
+			rootFolderId: '',
 			lastSyncedAt: 0,
+			excludedPatterns: '',
 			changesToken: 'changes',
 			driveIdToPath: {} as Record<string, string>,
 			operations: {} as Record<string, 'create' | 'delete' | 'modify'>,
@@ -76,7 +80,14 @@ const createPlugin = () => {
 				async (): Promise<unknown[] | undefined> => [],
 			),
 			getChanges: vi.fn(
-				async (): Promise<{ removed: boolean; fileId: string }[]> => [],
+				async (): Promise<{
+					changes: {
+						removed: boolean;
+						fileId: string;
+						file?: Record<string, unknown>;
+					}[];
+					newStartPageToken?: string;
+				}> => ({ changes: [], newStartPageToken: 'next-token' }),
 			),
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn(),
@@ -84,6 +95,9 @@ const createPlugin = () => {
 		abortSync: vi.fn(),
 		endSync: vi.fn(async () => true),
 		createFolder: vi.fn(),
+		createFile: vi.fn(
+			async (_path: string, _content: ArrayBuffer) => undefined,
+		),
 		modifyFile: vi.fn(),
 		upsertFile: vi.fn(),
 	};
@@ -101,6 +115,16 @@ describe('pull', () => {
 
 		expect(plugin.endSync).not.toHaveBeenCalled();
 		expect(plugin.abortSync).not.toHaveBeenCalled();
+	});
+
+	it('remembers the window start and the changes-feed position for the checkpoint', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(777);
+		const plugin = createPlugin();
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.syncWindowStartedAt).toBe(777);
+		expect(plugin.pendingChangesToken).toBe('next-token');
 	});
 
 	it('aborts when Drive files cannot be listed', async () => {
@@ -132,6 +156,94 @@ describe('pull', () => {
 		});
 	});
 
+
+	it('ignores Drive entries that do not carry a vault path', async () => {
+		const plugin = createPlugin();
+		plugin.settings.rootFolderId = 'root-id';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				// The sync root folder only carries `vault` metadata, no `path` property.
+				id: 'root-id',
+				mimeType: 'application/vnd.google-apps.folder',
+				properties: { vault: 'Test vault' },
+				modifiedTime: '2025-01-01T00:00:00.000Z',
+			},
+			{
+				// A file dropped straight into the Drive folder has no metadata at all.
+				id: 'stray-id',
+				mimeType: 'text/markdown',
+				properties: {},
+				modifiedTime: '2025-01-01T00:00:00.000Z',
+			},
+		]);
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({});
+		expect(plugin.settings.driveIdToPath).toEqual({});
+	});
+
+	it('drops legacy pathless operations instead of deleting the Drive root folder', async () => {
+		const plugin = createPlugin();
+		plugin.settings.rootFolderId = 'root-id';
+		plugin.settings.driveIdToPath = { 'root-id': '' };
+		plugin.settings.operations = { '': 'delete' };
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('never downloads or deletes excluded remote paths', async () => {
+		const plugin = createPlugin();
+		plugin.settings.excludedPatterns = 'journal/\n*.tmp';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'excluded-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'journal/secret.md' },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+			{
+				id: 'kept-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'notes/kept.md' },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => new ArrayBuffer(2)),
+		});
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.upsertFile).toHaveBeenCalledOnce();
+		expect(plugin.upsertFile).toHaveBeenCalledWith(
+			'notes/kept.md',
+			expect.any(ArrayBuffer),
+			'2026-12-04T06:00:00.000Z',
+		);
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('does not queue an excluded local file for upload', async () => {
+		const plugin = createPlugin();
+		plugin.settings.excludedPatterns = 'journal/';
+		const excluded = Object.assign(new TFile(), { path: 'journal/draft.md' });
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([
+			excluded,
+			Object.assign(new TFile(), { path: 'notes/kept.md' }),
+		]);
+		plugin.settings.operations = { 'journal/draft.md': 'create' };
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({
+			'notes/kept.md': 'create',
+		});
+
+	});
+
 	it('cleans stale operations while preserving config operations', async () => {
 		const plugin = createPlugin();
 		plugin.settings.driveIdToPath = {
@@ -158,13 +270,62 @@ describe('pull', () => {
 		});
 	});
 
+	it('trashes a local file that was moved to the Drive trash', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), { path: 'note.md' });
+		plugin.settings.driveIdToPath = { 'note-id': 'note.md' };
+		plugin.app.vault.getAbstractFileByPath.mockImplementation((path: string) =>
+			path === localNote.path ? localNote : null,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.adapter.stat.mockResolvedValue({ type: 'file' });
+		// Trashing from the Drive web UI is reported as `removed: false` + `trashed: true`.
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
+			{
+				removed: false,
+				fileId: 'note-id',
+				file: { trashed: true, properties: { path: 'note.md' } },
+			},
+		] });
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.drive.deleteFilesMinimumOperations).toHaveBeenCalledWith([
+			localNote,
+		]);
+		expect(plugin.settings.driveIdToPath).toEqual({});
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	it('keeps the local file when a change record is only an update', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), { path: 'note.md' });
+		plugin.settings.driveIdToPath = { 'note-id': 'note.md' };
+		plugin.app.vault.getAbstractFileByPath.mockImplementation((path: string) =>
+			path === localNote.path ? localNote : null,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
+			{
+				removed: false,
+				fileId: 'note-id',
+				file: { trashed: false, properties: { path: 'note.md' } },
+			},
+		] });
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.drive.deleteFilesMinimumOperations).not.toHaveBeenCalled();
+		expect(plugin.settings.driveIdToPath).toEqual({ 'note-id': 'note.md' });
+	});
+
 	it('uses the preserved ID mapping to trash a remotely deleted config file', async () => {
 		const plugin = createPlugin();
 		const path = 'config/plugins/example/data.json';
 		plugin.settings.driveIdToPath['drive-id'] = path;
-		plugin.drive.getChanges.mockResolvedValueOnce([
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
 			{ removed: true, fileId: 'drive-id' },
-		]);
+		], newStartPageToken: 'next-token' });
 		plugin.app.vault.adapter.stat.mockResolvedValueOnce({ type: 'file' });
 
 		await expect(pull(plugin as never, true)).resolves.toBe(true);
@@ -205,10 +366,10 @@ describe('pull', () => {
 				modifiedTime: '2025-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
 			{ removed: true, fileId: 'deleted-id' },
 			{ removed: true, fileId: 'config-id' },
-		]);
+		], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => new ArrayBuffer(4)),
 		});
@@ -233,6 +394,66 @@ describe('pull', () => {
 		});
 	});
 
+	it('keeps a remotely deleted folder that still holds local-only notes', async () => {
+		const plugin = createPlugin();
+		const { TFolder } = await import('obsidian');
+		const localOnly = Object.assign(new TFile(), { path: 'Folder/local-only.md' });
+		const folder = Object.assign(new TFolder(), {
+			path: 'Folder',
+			children: [localOnly],
+		});
+		plugin.settings.driveIdToPath = { 'folder-id': 'Folder' };
+		plugin.app.vault.getAbstractFileByPath.mockImplementation(
+			(path: string) =>
+				(path === folder.path
+					? folder
+					: path === localOnly.path
+						? localOnly
+						: null) as never,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([folder, localOnly]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
+			{ removed: true, fileId: 'folder-id' },
+		] });
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		// The local-only note survives and the folder is queued for re-creation.
+		expect(plugin.drive.deleteFilesMinimumOperations).toHaveBeenCalledWith([]);
+		expect(plugin.settings.operations['Folder']).toBe('create');
+	});
+
+	it('removes a remotely deleted folder without queueing it for re-creation', async () => {
+		const plugin = createPlugin();
+		const { TFolder } = await import('obsidian');
+		const child = Object.assign(new TFile(), { path: 'Folder/note.md' });
+		const folder = Object.assign(new TFolder(), {
+			path: 'Folder',
+			children: [child],
+		});
+		plugin.settings.driveIdToPath = {
+			'folder-id': 'Folder',
+			'child-id': 'Folder/note.md',
+		};
+		plugin.app.vault.getAbstractFileByPath.mockImplementation(
+			(path: string) =>
+				(path === folder.path ? folder : path === child.path ? child : null) as never,
+		);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([folder, child]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [
+			{ removed: true, fileId: 'folder-id' },
+			{ removed: true, fileId: 'child-id' },
+		] });
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.drive.deleteFilesMinimumOperations).toHaveBeenCalledWith([
+			folder,
+			child,
+		]);
+		expect(plugin.settings.operations).not.toHaveProperty('Folder');
+	});
+
 	it('decrypts encrypted remote files on pull when E2EE password is provided', async () => {
 		const plugin = createPlugin();
 		const rawText = '# Confidential note from Drive';
@@ -250,7 +471,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => encrypted),
 		});
@@ -284,7 +505,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => plaintext),
 		});
@@ -314,7 +535,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => encrypted),
 		});
@@ -323,6 +544,99 @@ describe('pull', () => {
 
 		// Must not write encrypted garbage to vault!
 		expect(plugin.upsertFile).not.toHaveBeenCalled();
+	});
+
+	it('writes a conflict copy instead of overwriting a remote file created at the same path', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), {
+			path: 'Daily/2026-12-04.md',
+		});
+		const localContent = new TextEncoder().encode('# Local log entry').buffer;
+		const remoteContent = new TextEncoder().encode('# Remote log entry').buffer;
+
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.getFileByPath.mockReturnValue(localNote);
+		plugin.app.vault.readBinary.mockResolvedValue(localContent);
+		plugin.settings.operations[localNote.path] = 'create';
+
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-note-id',
+				mimeType: 'text/markdown',
+				properties: { path: localNote.path },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [] });
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => remoteContent),
+		});
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).toHaveBeenCalledOnce();
+		const [conflictPath, content] = plugin.createFile.mock.calls[0]!;
+		expect(conflictPath).toMatch(
+			/^Daily\/2026-12-04 \(Conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/,
+		);
+		expect(content).toBe(remoteContent);
+		// The local entry is still pending, it will be pushed as an update.
+		expect(plugin.settings.operations[localNote.path]).toBe('modify');
+	});
+
+	it('does not create a conflict copy when the local path is a folder', async () => {
+		const plugin = createPlugin();
+		plugin.settings.operations['Folder/note.md'] = 'create';
+		plugin.app.vault.getFileByPath.mockReturnValue(null);
+		plugin.app.vault.adapter.stat.mockResolvedValue({ type: 'folder' });
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'Folder/note.md' },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => new ArrayBuffer(2)),
+		});
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.upsertFile).toHaveBeenCalledOnce();
+	});
+
+	it('keeps a local create when the remote copy has the same content', async () => {
+		const plugin = createPlugin();
+		const localNote = Object.assign(new TFile(), {
+			path: 'Daily/2026-12-04.md',
+		});
+		const sameContent = new TextEncoder().encode('# Same note').buffer;
+
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([localNote]);
+		plugin.app.vault.getFileByPath.mockReturnValue(localNote);
+		plugin.app.vault.readBinary.mockResolvedValue(sameContent);
+		plugin.settings.operations[localNote.path] = 'create';
+
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'remote-note-id',
+				mimeType: 'text/markdown',
+				properties: { path: localNote.path },
+				modifiedTime: '2026-12-04T06:00:00.000Z',
+			},
+		]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [] });
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => sameContent),
+		});
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.upsertFile).not.toHaveBeenCalled();
+		expect(plugin.settings.operations[localNote.path]).toBeUndefined();
 	});
 
 	it('skips non-downloadable Google Docs Editors files and does not call getFile', async () => {
@@ -342,7 +656,7 @@ describe('pull', () => {
 				modifiedTime: '2026-01-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 
 		await pull(plugin as never, true);
 
@@ -373,7 +687,7 @@ describe('pull', () => {
 				modifiedTime: '2026-02-01T00:00:00.000Z',
 			},
 		]);
-		plugin.drive.getChanges.mockResolvedValueOnce([]);
+		plugin.drive.getChanges.mockResolvedValueOnce({ changes: [], newStartPageToken: 'next-token' });
 		plugin.drive.getFile.mockReturnValue({
 			arrayBuffer: vi.fn(async () => encryptedRemote),
 		});

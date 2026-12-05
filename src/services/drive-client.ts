@@ -472,9 +472,23 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		newStartPageToken?: string;
 	}
 
-	const getChanges = async (pageToken: string): Promise<Change[] | undefined> => {
+	interface ChangesPage {
+		changes: Change[];
+		/**
+		 * Token to resume from on the next sync. Google returns it on the last page and
+		 * it marks the exact position the feed was read up to - unlike a fresh
+		 * `changes/startPageToken` taken later, it does not skip the changes that
+		 * happened while the sync was running.
+		 */
+		newStartPageToken?: string;
+	}
+
+	const getChanges = async (
+		pageToken: string,
+	): Promise<ChangesPage | undefined> => {
 		try {
 			const changes: Change[] = [];
+			let newStartPageToken: string | undefined;
 			let nextToken: string | undefined = pageToken;
 			do {
 				const res: ChangesApiResponse = await drive
@@ -485,9 +499,10 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				if (res.changes) {
 					changes.push(...res.changes);
 				}
+				newStartPageToken = res.newStartPageToken ?? newStartPageToken;
 				nextToken = res.nextPageToken;
 			} while (nextToken);
-			return changes;
+			return { changes, newStartPageToken };
 		} catch (error) {
 			console.error('Failed to get Drive changes', error);
 			return undefined;
@@ -495,10 +510,17 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 	};
 
 	const batchDelete = async (ids: string[]): Promise<boolean | undefined> => {
-		if (!ids.length) return true;
+		// The vault's root folder on Drive must never be deleted: `driveIdToPath` used to map
+		// it to the empty vault path, which turned it into a regular deletion candidate.
+		const targets = [
+			...new Set(
+				ids.filter((id) => Boolean(id) && id !== t.settings.rootFolderId),
+			),
+		];
+		if (!targets.length) return true;
 
-		for (let offset = 0; offset < ids.length; offset += 100) {
-			const batch = ids.slice(offset, offset + 100);
+		for (let offset = 0; offset < targets.length; offset += 100) {
+			const batch = targets.slice(offset, offset + 100);
 			const boundary = `batch_${crypto.randomUUID()}`;
 			const body =
 				batch
@@ -528,9 +550,15 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				result.matchAll(/HTTP\/1\.1 (\d{3})/g),
 				(match) => Number(match[1]),
 			);
+			// `404 Not Found` means the file is already gone (deleted from another device,
+			// or removed by hand in Drive). The deletion goal is met, so it must not fail
+			// the whole push and block every other pending change.
 			if (
 				statuses.length !== batch.length ||
-				statuses.some((status) => status < 200 || status >= 300)
+				statuses.some(
+					(status) =>
+						status !== 404 && (status < 200 || status >= 300),
+				)
 			) {
 				return undefined;
 			}

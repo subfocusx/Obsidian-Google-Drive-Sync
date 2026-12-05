@@ -101,7 +101,7 @@ describe('reset', () => {
 						modifiedTime: '2025-01-01T00:00:00.000Z',
 					},
 				]),
-			getChanges: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn(() => ({
 				arrayBuffer: vi.fn(async () => content),
@@ -200,7 +200,7 @@ describe('reset', () => {
 						modifiedTime: '2026-03-01T00:00:00.000Z',
 					},
 				]),
-			getChanges: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn((fileId: string) => {
 				if (!fileId || fileId === 'undefined') {
@@ -279,7 +279,7 @@ describe('reset', () => {
 
 		const drive = {
 			searchFiles: vi.fn().mockResolvedValueOnce([]),
-			getChanges: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn(() => ({
 				arrayBuffer: vi.fn(async () => encryptedContent),

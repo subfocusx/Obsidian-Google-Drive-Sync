@@ -115,7 +115,25 @@ describe('Drive batch deletion', () => {
 		expect(secondBody.match(/^DELETE /gm)).toHaveLength(1);
 	});
 
-	it('fails when any nested deletion fails', async () => {
+	it('never deletes the vault root folder on Google Drive', async () => {
+		const plugin = createPlugin() as {
+			settings: { rootFolderId: string };
+		};
+		plugin.settings.rootFolderId = 'root-id';
+		const drive = getDriveClient(plugin as never);
+
+		await expect(drive.batchDelete(['root-id'])).resolves.toBe(true);
+		await expect(
+			drive.batchDelete(['root-id', '', 'file-1']),
+		).resolves.toBe(true);
+
+		expect(requestUrl).toHaveBeenCalledOnce();
+		const request = requestUrl.mock.calls[0]?.[0] as { body: string };
+		expect(request.body).not.toContain('root-id');
+		expect(request.body).toContain('DELETE /drive/v3/files/file-1 HTTP/1.1');
+	});
+
+	it('treats files that are already gone as deleted', async () => {
 		requestUrl.mockResolvedValueOnce({
 			status: 200,
 			headers: {},
@@ -129,7 +147,65 @@ describe('Drive batch deletion', () => {
 
 		await expect(
 			drive.batchDelete(['file-1', 'missing-file']),
+		).resolves.toBe(true);
+	});
+
+	it('fails when any nested deletion fails', async () => {
+		requestUrl.mockResolvedValueOnce({
+			status: 200,
+			headers: {},
+			arrayBuffer: new ArrayBuffer(0),
+			json: {},
+			text: [
+				'HTTP/1.1 204 No Content',
+				'HTTP/1.1 403 Forbidden',
+			].join('\r\n'),
+		});
+		const drive = getDriveClient(createPlugin());
+
+		await expect(
+			drive.batchDelete(['file-1', 'forbidden-file']),
 		).resolves.toBeUndefined();
+	});
+});
+
+describe('Drive changes feed', () => {
+	beforeEach(() => {
+		requestUrl.mockReset();
+	});
+
+	it('follows pagination and returns the token to resume from', async () => {
+		requestUrl
+			.mockResolvedValueOnce({
+				status: 200,
+				headers: {},
+				json: {
+					changes: [{ fileId: 'a', removed: true }],
+					nextPageToken: 'page-2',
+				},
+			})
+			.mockResolvedValueOnce({
+				status: 200,
+				headers: {},
+				json: {
+					changes: [{ fileId: 'b', removed: true }],
+					newStartPageToken: 'resume-here',
+				},
+			});
+		const drive = getDriveClient(createPlugin());
+
+		await expect(drive.getChanges('start')).resolves.toEqual({
+			changes: [{ fileId: 'a', removed: true }, { fileId: 'b', removed: true }],
+			newStartPageToken: 'resume-here',
+		});
+		expect(requestUrl).toHaveBeenCalledTimes(2);
+	});
+
+	it('returns no resume token when the feed cannot be read', async () => {
+		requestUrl.mockRejectedValueOnce(new Error('network down'));
+		const drive = getDriveClient(createPlugin());
+
+		await expect(drive.getChanges('start')).resolves.toBeUndefined();
 	});
 });
 

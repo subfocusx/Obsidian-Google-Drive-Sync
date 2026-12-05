@@ -5,7 +5,7 @@
 
 import { Notice, TFile, TFolder } from 'obsidian';
 import type ObsidianGoogleDrive from '../main';
-import type { FileMetadata } from '../types';
+import type { Change, FileMetadata } from '../types';
 import {
 	batchAsync,
 	folderMimeType,
@@ -18,6 +18,7 @@ import { refreshAccessToken } from './drive-agent';
 import { areHashesEqual, computeMd5 } from './sync/hash-service';
 import { resolveConflictCopy } from './sync/conflict-manager';
 import { activityLogger } from './sync/activity-log-service';
+import { isPathExcluded, parseExclusionPatterns } from './sync/exclusion';
 import { decryptData, isEncrypted } from './crypto/crypto-service';
 
 export const pull = async (
@@ -35,6 +36,31 @@ export const pull = async (
 		const { vault } = t.app;
 		const adapter = vault.adapter;
 
+
+		/**
+		 * Tells whether a remote Drive entry belongs to the vault file tree.
+		 *
+		 * Entries without a `path` custom property are not vault files: the sync root folder
+		 * only carries `vault` metadata, and files dropped straight into the Drive folder have
+		 * no metadata at all. Because `unSplitPath` resolves both to an empty string, they used
+		 * to be recorded as `driveIdToPath[rootId] = ''` and then queued as
+		 * `operations[''] = 'delete'`, which made push try to delete the vault's root folder on
+		 * Drive and fail with "An error occurred deleting Google Drive files."
+		 */
+		const isVaultEntry = ({ id, properties }: FileMetadata): boolean =>
+			id !== t.settings.rootFolderId && unSplitPath(properties) !== '';
+
+
+		// Exclusion patterns used to be honoured by the local vault event handlers only,
+		// so excluded paths were still downloaded from Drive (and remote copies of them
+		// could even be deleted when they were missing locally).
+		const exclusionPatterns = parseExclusionPatterns(
+			t.settings.excludedPatterns || '',
+		);
+		const isSyncedPath = (path: string): boolean =>
+			!isPathExcluded(path, exclusionPatterns);
+
+
 		if (!t.accessToken.token) {
 			if (!(await refreshAccessToken(t))) {
 				new Notice('Failed to refresh access token. Please re-authenticate.');
@@ -43,7 +69,11 @@ export const pull = async (
 			}
 		}
 
-		const recentlyModified = await t.drive.searchFiles({
+		// Everything that happens after this instant must be picked up by the next sync,
+		// so the checkpoint can never overtake a remote change that was not downloaded.
+		t.syncWindowStartedAt = Date.now();
+
+		let remoteFiles = await t.drive.searchFiles({
 			include: ['id', 'modifiedTime', 'properties', 'mimeType'],
 			matches: [
 				{
@@ -53,15 +83,20 @@ export const pull = async (
 				},
 			],
 		});
-		if (!recentlyModified) {
+		if (!remoteFiles) {
 			new Notice('An error occurred fetching Google Drive files.');
 			t.abortSync(syncNotice);
 			return false;
 		}
+		const recentlyModified = remoteFiles
+			.filter(isVaultEntry)
+			.filter(({ properties }) => isSyncedPath(unSplitPath(properties)));
 
 		const cloudSet = new Set(
 			Object.values(t.settings.driveIdToPath).filter(
 				(path) =>
+					path !== '' &&
+					isSyncedPath(path) &&
 					!path.startsWith(vault.configDir + '/') &&
 					path !== vault.configDir,
 			),
@@ -71,7 +106,7 @@ export const pull = async (
 			vault
 				.getAllLoadedFiles()
 				.map((file) => file.path)
-				.filter((path) => path !== '/'),
+				.filter((path) => path !== '/' && isSyncedPath(path)),
 		);
 
 		cloudSet.forEach((path) => {
@@ -81,6 +116,18 @@ export const pull = async (
 		});
 
 		for (const path in t.settings.operations) {
+			if (!path) {
+				// Legacy state written before empty paths were filtered out.
+				delete t.settings.operations[path];
+				continue;
+			}
+
+			if (!isSyncedPath(path)) {
+				// Excluded paths must never be queued for upload.
+				delete t.settings.operations[path];
+				continue;
+			}
+
 			if (
 				path === vault.configDir ||
 				path.startsWith(vault.configDir + '/')
@@ -110,21 +157,36 @@ export const pull = async (
 			}
 		});
 
-		const changes = await t.drive.getChanges(t.settings.changesToken);
-		if (!changes) {
+		const feed = await t.drive.getChanges(t.settings.changesToken);
+		if (!feed) {
 			new Notice('An error occurred fetching Google Drive changes.');
 			t.abortSync(syncNotice);
 			return false;
 		}
+		if (feed.newStartPageToken) {
+			// Resume exactly where this read stopped, even if the sync fails later.
+			t.pendingChangesToken = feed.newStartPageToken;
+		}
+		const changes = feed.changes;
+
+		/**
+		 * A file removed from the Drive web UI is only moved to the trash, which the
+		 * changes feed reports as `removed: false` with `file.trashed: true`. Such files
+		 * are excluded from `searchFiles`, so ignoring the flag left the local copy in
+		 * place forever - and later local edits were pushed back into the trash, where
+		 * they are invisible.
+		 */
+		const isRemoteDeletion = ({ removed, file }: Change): boolean =>
+			removed || file?.trashed === true;
 
 		const removedPaths = Object.fromEntries(
 			changes
-				.filter(({ removed }) => removed)
+				.filter(isRemoteDeletion)
 				.map(({ fileId }) => [fileId, t.settings.driveIdToPath[fileId]]),
 		);
 
 		const deletions = changes
-			.filter(({ removed }) => removed)
+			.filter(isRemoteDeletion)
 			.map(({ fileId }) => {
 				const path = t.settings.driveIdToPath[fileId];
 				if (!path) return undefined;
@@ -147,10 +209,9 @@ export const pull = async (
 		}
 
 		const pathToId = Object.fromEntries(
-			Object.entries(t.settings.driveIdToPath).map(([id, path]) => [
-				path,
-				id,
-			]),
+			Object.entries(t.settings.driveIdToPath)
+				.filter(([, path]) => path !== '')
+				.map(([id, path]) => [path, id]),
 		);
 
 		const updateMap = () => {
@@ -182,16 +243,24 @@ export const pull = async (
 			const deletedFolders = deletions
 				.filter((folder): folder is TFolder => folder instanceof TFolder)
 				.filter((folder: TFolder) => {
+					// The folder still exists on Drive (it was recreated there), keep it.
 					if (pathToId[folder.path]) return false;
-					if (
-						folder.children.find(
-							({ path }) => !deletionPaths.includes(path),
-						)
-					) {
-						return true;
+
+					const hasSurvivingChildren = folder.children.some(
+						({ path }) => !deletionPaths.includes(path),
+					);
+					if (hasSurvivingChildren) {
+						// Local-only content lives inside: removing the folder would
+						// discard files that were never uploaded. Keep the folder and
+						// re-create it on Drive so the surviving notes have a parent.
+						t.settings.operations[folder.path] = 'create';
+						return false;
 					}
-					t.settings.operations[folder.path] = 'create';
-					return false;
+
+					// Everything it contained was deleted remotely too, so the folder
+					// goes away locally. It must not be queued for re-creation either:
+					// that would resurrect it on Drive on the next push.
+					return true;
 				});
 
 			await t.drive.deleteFilesMinimumOperations([
@@ -250,15 +319,21 @@ export const pull = async (
 			await batchAsync(
 				newNotes.map((file: FileMetadata) => async () => {
 					const path = unSplitPath(file.properties);
+					// `adapter.exists()` is also true for folders, which cannot be compared
+					// with a file payload; only treat real files as a local counterpart.
 					const localFile =
-						vault.getFileByPath(path) || (await adapter.exists(path));
+						vault.getFileByPath(path) ||
+						(await adapter.stat(path))?.type === 'file';
 					const operation = t.settings.operations[path];
 
 					completed++;
 
 					if (localFile && operation === 'create') {
+						// The file exists on both sides, so the local copy is not necessarily the
+						// winner: assuming it is overwrites the remote version without any trace,
+						// which happens on every device that creates the same daily note. Fall
+						// through to the regular conflict handling below instead.
 						t.settings.operations[path] = 'modify';
-						return;
 					}
 
 					let content = await t.drive
@@ -280,7 +355,10 @@ export const pull = async (
 						}
 					}
 
-					if (localFile && operation === 'modify') {
+					if (
+						localFile &&
+						t.settings.operations[path] === 'modify'
+					) {
 						let localContent: ArrayBuffer | undefined = undefined;
 						try {
 							if (localFile instanceof TFile) {
