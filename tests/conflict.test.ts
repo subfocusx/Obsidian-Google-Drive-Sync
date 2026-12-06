@@ -117,4 +117,35 @@ describe('Conflict Manager', () => {
 		expect(conflictPath).not.toBe(existing.path);
 		expect(createFile).toHaveBeenCalledTimes(1);
 	});
+
+	it('reuses an existing identical conflict copy at vault root when parent path is "/"', async () => {
+		const content = new TextEncoder().encode('remote root content').buffer;
+		const existing = {
+			path: 'Note (Conflict 2026-11-26 153000).md',
+			name: 'Note (Conflict 2026-11-26 153000).md',
+			parent: { path: '/' },
+			stat: { size: content.byteLength },
+		};
+		const createFile = vi.fn(async () => undefined);
+		const plugin = {
+			createFile,
+			app: {
+				vault: {
+					getFiles: () => [existing],
+					readBinary: async () => content,
+				},
+			},
+		} as never;
+
+		const conflictPath = await resolveConflictCopy(
+			plugin,
+			'Note.md',
+			content,
+			'2026-11-26T15:30:00Z',
+		);
+
+		expect(conflictPath).toBe(existing.path);
+		expect(createFile).not.toHaveBeenCalled();
+		expect(notices).toHaveLength(0);
+	});
 });

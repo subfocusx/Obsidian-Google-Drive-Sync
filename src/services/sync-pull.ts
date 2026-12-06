@@ -73,7 +73,7 @@ export const pull = async (
 		// so the checkpoint can never overtake a remote change that was not downloaded.
 		t.syncWindowStartedAt = Date.now();
 
-		let remoteFiles = await t.drive.searchFiles({
+		const remoteFiles = await t.drive.searchFiles({
 			include: ['id', 'modifiedTime', 'properties', 'mimeType'],
 			matches: [
 				{
@@ -428,7 +428,7 @@ export const pull = async (
 		const deleteConfigs = async () => {
 			const configDeletions = await Promise.all(
 				changes
-					.filter(({ removed }) => removed)
+					.filter(isRemoteDeletion)
 					.map(async ({ fileId }) => {
 						const path = removedPaths[fileId];
 						if (

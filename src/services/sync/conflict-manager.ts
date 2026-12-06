@@ -70,7 +70,8 @@ export const findIdenticalConflictCopy = async (
 	// Only copies sitting next to the original file and carrying its exact name are
 	// candidates; everything else in the vault is irrelevant to this conflict.
 	for (const file of files) {
-		if ((file.parent?.path ?? '') !== dir) continue;
+		const parentPath = file.parent?.path === '/' ? '' : (file.parent?.path ?? '');
+		if (parentPath !== dir) continue;
 		if (!CONFLICT_COPY_SUFFIX.test(file.name)) continue;
 		if (file.name.replace(CONFLICT_COPY_SUFFIX, '$1') !== filename) continue;
 
