@@ -65,6 +65,29 @@ let lastErrorNoticeTime = 0;
 const ERROR_NOTICE_INTERVAL_MS = 3000;
 
 /**
+ * Refresh exchange currently running for a plugin instance.
+ *
+ * Every Drive request checks the access token expiry on its own, and sync uploads run in
+ * batches of ten parallel requests. Without a shared promise each of those requests hit
+ * Google's token endpoint with the same refresh token on expiry: the exchanges race, some
+ * of them are rejected as replayed, and the vault ends up with a mix of stale and fresh
+ * access tokens. Storing the promise per plugin means the whole batch waits for a single
+ * exchange, and a failed exchange is not retried ten times either.
+ */
+const tokenRefreshes = new WeakMap<
+	ObsidianGoogleDrive,
+	Promise<AccessTokenState | undefined>
+>();
+
+/**
+ * Refresh token value that already produced a "rejected" notice for a plugin instance.
+ *
+ * The notice used to be shown again by every request, so a vault that lost access to its
+ * Google account was buried under permanent notices.
+ */
+const rejectedTokenNotices = new WeakMap<ObsidianGoogleDrive, string>();
+
+/**
  * Extracts a concise, human-readable error description from an HTTP error response.
  * Prevents raw HTML documents or verbose JSON objects from spilling into user notices.
  *
@@ -127,7 +150,14 @@ export const getDriveAgent = (t: ObsidianGoogleDrive) => {
 				t.accessToken.token &&
 				t.accessToken.expiresAt - Date.now() < TIMINGS.TOKEN_EXPIRY_MARGIN_MS
 			) {
-				await refreshAccessToken(t);
+				// Continuing with the expired token only produced a 401 that the retry loop
+				// cannot recover from. Failing here keeps the error honest and stops the
+				// remaining requests of the batch from hammering Google's token endpoint.
+				if (!(await refreshAccessToken(t))) {
+					throw new Error(
+						'Google Drive authentication expired. Reconnect your Google account in settings.',
+					);
+				}
 			}
 
 			const { body, contentType } = await serializeBody(options);
@@ -186,16 +216,43 @@ export const getDriveAgent = (t: ObsidianGoogleDrive) => {
  * Refreshes the OAuth 2.0 access token using the stored refresh token.
  * Exchanges directly with Google's token endpoint without intermediate proxies.
  *
+ * Calls that target the stored refresh token are deduplicated per plugin instance, so a
+ * batch of parallel Drive requests performs a single token exchange instead of one per
+ * request.
+ *
  * @param t - Plugin instance.
- * @param refreshToken - Optional explicit refresh token override.
+ * @param refreshToken - Optional explicit refresh token override (never deduplicated, since
+ * the caller is validating a token that is not the stored one yet).
  * @returns Updated access token state or undefined on failure.
  */
 export const refreshAccessToken = async (
 	t: ObsidianGoogleDrive,
 	refreshToken?: string,
 ): Promise<AccessTokenState | undefined> => {
+	if (refreshToken?.trim()) return performTokenRefresh(t, refreshToken.trim());
+
+	const pending = tokenRefreshes.get(t);
+	if (pending) return pending;
+
+	const refresh = performTokenRefresh(t, t.settings.refreshToken).finally(() => {
+		if (tokenRefreshes.get(t) === refresh) tokenRefreshes.delete(t);
+	});
+	tokenRefreshes.set(t, refresh);
+	return refresh;
+};
+
+/**
+ * Performs the actual refresh token exchange with Google.
+ *
+ * @param t - Plugin instance.
+ * @param token - Refresh token to exchange.
+ * @returns Updated access token state or undefined on failure.
+ */
+const performTokenRefresh = async (
+	t: ObsidianGoogleDrive,
+	token: string,
+): Promise<AccessTokenState | undefined> => {
 	try {
-		const token = refreshToken || t.settings.refreshToken;
 		const clientId = t.settings.clientId.trim() || AUTH_CONFIG.DEFAULT_CLIENT_ID;
 
 		const params: Record<string, string> = {
@@ -226,10 +283,16 @@ export const refreshAccessToken = async (
 			console.error(
 				`Refresh token rejected (HTTP ${response.status}): ${response.text}`,
 			);
-			new Notice(
-				'Your refresh token was rejected. Please add a new refresh token and try again.',
-				0,
-			);
+			// Shown once per rejected token: the request loop retries on every sync, and a
+			// permanent notice per attempt made the plugin unusable until the user noticed
+			// what the pile of notices was about.
+			if (rejectedTokenNotices.get(t) !== token) {
+				rejectedTokenNotices.set(t, token);
+				new Notice(
+					'Your refresh token was rejected. Please add a new refresh token and try again.',
+					0,
+				);
+			}
 			return undefined;
 		}
 
@@ -249,6 +312,7 @@ export const refreshAccessToken = async (
 			token: access_token,
 			expiresAt: Date.now() + expires_in * 1000,
 		};
+		rejectedTokenNotices.delete(t);
 		return t.accessToken;
 	} catch {
 		new Notice(
