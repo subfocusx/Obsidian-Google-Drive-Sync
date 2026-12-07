@@ -14,6 +14,11 @@ import {
 import { pull } from './sync-pull';
 import { splitPath, unSplitPath } from '../utils/path-utils';
 import { ConfirmPushModal } from '../ui/confirm-push-modal';
+import { ConfirmMassDeleteModal } from '../ui/confirm-mass-delete-modal';
+import {
+	describeMassDeletion,
+	isMassDeletion,
+} from './sync/mass-delete-guard';
 import { activityLogger } from './sync/activity-log-service';
 import { encryptData, isEncrypted } from './crypto/crypto-service';
 
@@ -119,7 +124,49 @@ export const push = async (
 					);
 				});
 
-			if (uniqueIds.length) {
+			const knownFiles = Object.keys(plugin.settings.driveIdToPath).length;
+			let deletionAllowed = true;
+
+			if (uniqueIds.length && isMassDeletion(uniqueIds.length, knownFiles)) {
+				// A vault that merely looks emptier than it is (failed mount, interrupted
+				// copy, fresh device that has not pulled yet, one deleted folder) must not
+				// wipe the remote copy in the background.
+				const deletingPaths = targets
+					.filter(([, id]) => Boolean(id))
+					.map(([path]) => path);
+
+				if (skipConfirmation) {
+					deletionAllowed = false;
+					new Notice(
+						`Google Drive sync blocked a bulk deletion: ${describeMassDeletion(
+							uniqueIds.length,
+							knownFiles,
+						)}. The files stay on Drive and in the queue - use "Push to Google Drive" to review and confirm.`,
+						12000,
+					);
+					activityLogger.log(
+						'error',
+						`Blocked bulk deletion of ${uniqueIds.length} file(s); manual push required`,
+					);
+				} else {
+					deletionAllowed = await new Promise<boolean>((resolve) => {
+						new ConfirmMassDeleteModal(
+							plugin,
+							deletingPaths,
+							knownFiles,
+							resolve,
+						).open();
+					});
+					if (!deletionAllowed) {
+						activityLogger.log(
+							'info',
+							`Bulk deletion of ${uniqueIds.length} file(s) cancelled by user`,
+						);
+					}
+				}
+			}
+
+			if (uniqueIds.length && deletionAllowed) {
 				const deleteRequest = await plugin.drive.batchDelete(uniqueIds);
 				if (!deleteRequest) {
 					new Notice('An error occurred deleting Google Drive files.');

@@ -44,6 +44,17 @@ export const DEFAULT_RETRY_CONFIG: RetryOptions = {
 	maxDelayMs: 4000,
 };
 
+/**
+ * Thresholds above which a push has to confirm its remote deletions.
+ *
+ * Both conditions must hold: a share of the vault and an absolute number of files, so
+ * small vaults are not asked about every single deletion while big ones are still covered.
+ */
+export const MASS_DELETION_GUARD = {
+	MIN_FILES: 5,
+	RATIO: 0.2,
+} as const;
+
 /** Google Drive directory hierarchy, MIME types, and sync filter lists */
 export const DRIVE_FS = {
 	PARENT_APP_FOLDER_NAME: 'Obsidian-Google-Drive',
