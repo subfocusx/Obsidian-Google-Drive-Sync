@@ -41,6 +41,7 @@ Built-in safety features protect against data loss in multi-device workflows: co
 - **Bi-directional exclusion rules**: Ignore specific files or folders during both push and pull so excluded paths are never uploaded, downloaded, or deleted remotely.
 - **Optional end-to-end encryption**: Encrypt notes locally before uploading to Google Drive, with automatic and one-click bulk local decryption.
 - **Resilient sync engine**: Tracks exact Google Drive feed checkpoints, retries failed uploads individually, handles files trashed in the Google Drive web UI, and protects local-only notes inside remotely deleted folders.
+- **Credential-safe config sync**: Only the manifest and UI files of your other plugins are synced by default, never their `data.json`, which holds their API keys and access tokens. Syncing plugin settings is available as an explicit opt-in.
 - **Direct and private**: Direct transfer to Google Drive. No third-party servers, no tracking.
 
 ## Getting started

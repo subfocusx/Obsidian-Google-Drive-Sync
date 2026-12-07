@@ -58,6 +58,14 @@ export const DRIVE_FS = {
 		'manifest.json',
 		'styles.css',
 		'main.js',
-		'data.json',
 	] as const,
+	/**
+	 * Plugin settings file.
+	 *
+	 * It is deliberately not part of the whitelist above: plugin `data.json` files hold API
+	 * keys, OAuth tokens, and other credentials, and they used to be uploaded to Google
+	 * Drive in plaintext for every installed plugin. Users who want their plugin settings
+	 * carried across devices can opt in with `syncPluginData`.
+	 */
+	PLUGIN_DATA_FILE_NAME: 'data.json',
 } as const;

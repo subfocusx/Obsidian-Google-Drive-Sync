@@ -33,7 +33,6 @@ export const isDownloadableFile = (mimeType?: string): boolean => {
 
 const BLACKLISTED_CONFIG_FILES: readonly string[] = DRIVE_FS.BLACKLISTED_CONFIG_FILES;
 const WHITELISTED_PLUGIN_FILES: readonly string[] = DRIVE_FS.WHITELISTED_PLUGIN_FILES;
-
 const escapeQueryValue = (value: string): string =>
 	value.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
 
@@ -602,6 +601,28 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		await Promise.all(validFiles.map((file) => t.deleteFile(file)));
 	};
 
+	/**
+	 * Tells whether a file inside a plugin folder belongs to the synced configuration.
+	 *
+	 * `data.json` is only synced on explicit opt-in: it holds credentials (API keys, OAuth
+	 * tokens, ...) of every installed plugin, and it used to be uploaded to Google Drive in
+	 * plaintext whenever end-to-end encryption was disabled. Keeping the toggle off means
+	 * plugin settings no longer travel between devices, while nothing secret leaves the
+	 * vault.
+	 *
+	 * @param path - Vault path of a plugin file.
+	 * @returns True when the file should be uploaded to Google Drive.
+	 */
+	const isSyncablePluginFile = (path: string): boolean => {
+		const fileName = fileNameFromPath(path);
+		if (WHITELISTED_PLUGIN_FILES.includes(fileName)) return true;
+
+		return (
+			t.settings.syncPluginData === true &&
+			fileName === DRIVE_FS.PLUGIN_DATA_FILE_NAME
+		);
+	};
+
 	const getConfigFilesToSync = async (): Promise<string[]> => {
 		const configFilesToSync: string[] = [];
 		const { vault } = t.app;
@@ -638,11 +659,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 							const files = await adapter.list(pluginFolder);
 							await Promise.all(
 								files.files
-									.filter((path) =>
-										WHITELISTED_PLUGIN_FILES.includes(
-											fileNameFromPath(path),
-										),
-									)
+									.filter(isSyncablePluginFile)
 									.map(async (path) => {
 										const file = await adapter.stat(path);
 										if (
