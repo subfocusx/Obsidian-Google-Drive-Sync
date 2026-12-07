@@ -85,6 +85,12 @@ export interface PluginSettings {
 	e2eeEnabled: boolean;
 	/** Passphrase used for AES-256-GCM zero-knowledge encryption */
 	e2eePassword: string;
+	/**
+	 * Whether files removed locally are moved to the Google Drive trash instead of being
+	 * deleted permanently. Enabled by default: the trash keeps a deleted file recoverable
+	 * for 30 days, while a permanent delete bypasses it entirely.
+	 */
+	useDriveTrash: boolean;
 }
 
 /** Default plugin configuration values */
@@ -101,6 +107,7 @@ export const DEFAULT_SETTINGS: Readonly<PluginSettings> = Object.freeze({
 	excludedPatterns: '',
 	e2eeEnabled: false,
 	e2eePassword: '',
+	useDriveTrash: true,
 });
 
 /** Temporary in-memory access token state */

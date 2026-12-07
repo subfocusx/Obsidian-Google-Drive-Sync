@@ -55,7 +55,7 @@ describe('Drive batch deletion', () => {
 			async ({ body }: { body?: string | ArrayBuffer }) => {
 				const requestBody = typeof body === 'string' ? body : '';
 				const requestCount =
-					requestBody.match(/^DELETE /gm)?.length ?? 0;
+					requestBody.match(/^(?:DELETE|PATCH) /gm)?.length ?? 0;
 				return {
 					status: 200,
 					headers: {},
@@ -87,10 +87,37 @@ describe('Drive batch deletion', () => {
 		expect(request.body).toContain(`--${boundary}`);
 		expect(request.body).toContain('Content-Type: application/http');
 		expect(request.body).toContain(
-			'DELETE /drive/v3/files/file-1 HTTP/1.1',
+			'PATCH /drive/v3/files/file-1 HTTP/1.1',
 		);
 		expect(request.body).not.toContain('Content-Disposition: form-data');
 		expect(request.body).toMatch(new RegExp(`--${boundary}--\\r\\n$`));
+	});
+
+	it('moves deleted files to the Drive trash by default', async () => {
+		const drive = getDriveClient(createPlugin());
+
+		await expect(drive.batchDelete(['file-1'])).resolves.toBe(true);
+
+		const request = requestUrl.mock.calls[0]?.[0] as { body: string };
+		expect(request.body).toContain('PATCH /drive/v3/files/file-1 HTTP/1.1');
+		expect(request.body).toContain('Content-Type: application/json');
+		expect(request.body).toContain('{"trashed":true}');
+		// A permanent DELETE bypasses the Drive trash and cannot be undone.
+		expect(request.body).not.toContain('DELETE /drive/v3/files/file-1');
+	});
+
+	it('deletes permanently when the trash is disabled', async () => {
+		const plugin = createPlugin() as {
+			settings: { useDriveTrash: boolean };
+		};
+		plugin.settings.useDriveTrash = false;
+		const drive = getDriveClient(plugin as never);
+
+		await expect(drive.batchDelete(['file-1'])).resolves.toBe(true);
+
+		const request = requestUrl.mock.calls[0]?.[0] as { body: string };
+		expect(request.body).toContain('DELETE /drive/v3/files/file-1 HTTP/1.1');
+		expect(request.body).not.toContain('trashed');
 	});
 
 	it('splits more than 100 deletions into multiple requests', async () => {
@@ -111,8 +138,8 @@ describe('Drive batch deletion', () => {
 			typeof secondRequest?.body === 'string' ? secondRequest.body : '';
 
 		expect(requestUrl).toHaveBeenCalledTimes(2);
-		expect(firstBody.match(/^DELETE /gm)).toHaveLength(100);
-		expect(secondBody.match(/^DELETE /gm)).toHaveLength(1);
+		expect(firstBody.match(/^PATCH /gm)).toHaveLength(100);
+		expect(secondBody.match(/^PATCH /gm)).toHaveLength(1);
 	});
 
 	it('never deletes the vault root folder on Google Drive', async () => {
@@ -130,7 +157,7 @@ describe('Drive batch deletion', () => {
 		expect(requestUrl).toHaveBeenCalledOnce();
 		const request = requestUrl.mock.calls[0]?.[0] as { body: string };
 		expect(request.body).not.toContain('root-id');
-		expect(request.body).toContain('DELETE /drive/v3/files/file-1 HTTP/1.1');
+		expect(request.body).toContain('PATCH /drive/v3/files/file-1 HTTP/1.1');
 	});
 
 	it('treats files that are already gone as deleted', async () => {

@@ -143,7 +143,9 @@ export const push = async (
 						delete plugin.settings.operations[path];
 						activityLogger.log(
 							'delete',
-							'Deleted file from Google Drive',
+							plugin.settings.useDriveTrash !== false
+								? 'Moved file to Google Drive trash'
+								: 'Deleted file from Google Drive permanently',
 							path,
 						);
 					});

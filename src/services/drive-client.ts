@@ -509,6 +509,31 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		}
 	};
 
+	/**
+	 * Builds the nested HTTP request of one batch entry.
+	 *
+	 * Deleting through `DELETE /drive/v3/files/{id}` removes the file permanently and skips
+	 * the Drive trash entirely, so a wrong rename, a sync mistake, or a mis-click in Obsidian
+	 * destroyed the only remote copy. `PATCH {"trashed":true}` keeps the file recoverable
+	 * from the Drive trash for 30 days, which is what every other sync tool does.
+	 *
+	 * @param fileId - Google Drive file ID.
+	 * @param useTrash - Whether to move the file to the Drive trash instead of deleting it.
+	 * @returns HTTP request lines of the batch entry.
+	 */
+	const buildDeleteRequest = (
+		fileId: string,
+		useTrash: boolean,
+	): string[] =>
+		useTrash
+			? [
+					`PATCH /drive/v3/files/${fileId} HTTP/1.1`,
+					'Content-Type: application/json',
+					'',
+					'{"trashed":true}',
+				]
+			: [`DELETE /drive/v3/files/${fileId} HTTP/1.1`, ''];
+
 	const batchDelete = async (ids: string[]): Promise<boolean | undefined> => {
 		// The vault's root folder on Drive must never be deleted: `driveIdToPath` used to map
 		// it to the empty vault path, which turned it into a regular deletion candidate.
@@ -518,6 +543,8 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 			),
 		];
 		if (!targets.length) return true;
+
+		const useTrash = t.settings.useDriveTrash !== false;
 
 		for (let offset = 0; offset < targets.length; offset += 100) {
 			const batch = targets.slice(offset, offset + 100);
@@ -530,8 +557,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 							'Content-Type: application/http',
 							`Content-ID: <request_${offset + index + 1}>`,
 							'',
-							`DELETE /drive/v3/files/${fileId} HTTP/1.1`,
-							'',
+							...buildDeleteRequest(fileId, useTrash),
 						].join('\r\n'),
 					)
 					.concat(`--${boundary}--`)
