@@ -49,13 +49,77 @@ export const isEncrypted = (buffer?: ArrayBuffer | null): boolean => {
 };
 
 /**
- * Derives an AES-GCM 256-bit CryptoKey from a user password and cryptographic salt using PBKDF2-SHA256.
+ * Number of derived keys kept in memory.
+ *
+ * Each key is the result of 100 000 PBKDF2 iterations and depends only on the passphrase and
+ * the per-file salt, so keeping a few of them avoids paying that cost again every time the
+ * same note is read (version history, conflict handling, repeated pulls, revision diffs).
+ * The cache is bounded so a long session cannot grow it without limit.
+ */
+const MAX_CACHED_DERIVED_KEYS = 32;
+
+/** Derived keys in least-recently-used order, keyed by salt and passphrase. */
+const derivedKeyCache = new Map<string, Promise<CryptoKey>>();
+
+/**
+ * Builds the cache key of a derived key.
+ *
+ * @param password - Master secret passphrase.
+ * @param salt - 16-byte per-file salt.
+ * @returns Cache key identifying the derivation inputs.
+ */
+const derivedKeyCacheKey = (password: string, salt: Uint8Array): string => {
+	let saltHex = '';
+	for (const byte of salt) saltHex += byte.toString(16).padStart(2, '0');
+	return `${saltHex}:${password}`;
+};
+
+/**
+ * Derives an AES-GCM 256-bit CryptoKey from a user password and cryptographic salt using
+ * PBKDF2-SHA256, reusing an already derived key for the same inputs.
  *
  * @param password - Master secret passphrase.
  * @param salt - 16-byte random salt.
  * @returns Derived CryptoKey instance ready for encryption or decryption.
  */
 export const deriveKey = async (
+	password: string,
+	salt: Uint8Array,
+): Promise<CryptoKey> => {
+	const cacheKey = derivedKeyCacheKey(password, salt);
+	const cached = derivedKeyCache.get(cacheKey);
+	if (cached) {
+		// Re-insert to mark it as the most recently used entry.
+		derivedKeyCache.delete(cacheKey);
+		derivedKeyCache.set(cacheKey, cached);
+		return cached;
+	}
+
+	const derivation = deriveKeyUncached(password, salt);
+	derivedKeyCache.set(cacheKey, derivation);
+	if (derivedKeyCache.size > MAX_CACHED_DERIVED_KEYS) {
+		const oldest = derivedKeyCache.keys().next().value;
+		if (oldest !== undefined) derivedKeyCache.delete(oldest);
+	}
+
+	try {
+		return await derivation;
+	} catch (error) {
+		// A failed derivation must not be cached, or a transient Web Crypto error would
+		// keep breaking every later attempt with the same passphrase.
+		derivedKeyCache.delete(cacheKey);
+		throw error;
+	}
+};
+
+/**
+ * Performs the PBKDF2 key derivation without consulting the cache.
+ *
+ * @param password - Master secret passphrase.
+ * @param salt - 16-byte random salt.
+ * @returns Derived CryptoKey instance ready for encryption or decryption.
+ */
+const deriveKeyUncached = async (
 	password: string,
 	salt: Uint8Array,
 ): Promise<CryptoKey> => {

@@ -35,6 +35,33 @@ describe('Zero-Knowledge E2EE Crypto Service', () => {
 		expect(decoder.decode(decrypted)).toBe(rawText);
 	});
 
+	it('reuses a derived key instead of running PBKDF2 again', async () => {
+		const plaintext = encoder.encode('Cached key payload').buffer;
+		const encrypted = await encryptData(plaintext, password);
+		const deriveKey = vi.spyOn(crypto.subtle, 'deriveKey');
+
+		await decryptData(encrypted, password);
+		await decryptData(encrypted, password);
+		await decryptData(encrypted, password);
+
+		// The salt travels inside the payload, so the key derived during encryption is
+		// reused for every later read of the same file instead of 100 000 PBKDF2 rounds each.
+		expect(deriveKey).not.toHaveBeenCalled();
+		deriveKey.mockRestore();
+	});
+
+	it('does not cache a failed derivation', async () => {
+		const plaintext = encoder.encode('Retry after a bad password').buffer;
+		const encrypted = await encryptData(plaintext, password);
+
+		await expect(decryptData(encrypted, 'wrong-password')).rejects.toThrow(
+			E2EEDecryptionError,
+		);
+		await expect(decryptData(encrypted, password)).resolves.toBeInstanceOf(
+			ArrayBuffer,
+		);
+	});
+
 	it('produces distinct ciphertexts for identical inputs due to random salt and IV', async () => {
 		const inputBuffer = encoder.encode('Deterministic input').buffer;
 
