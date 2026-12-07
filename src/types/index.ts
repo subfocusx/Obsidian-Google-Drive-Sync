@@ -81,6 +81,13 @@ export interface PluginSettings {
 	changesToken: string;
 	/** Newline-separated list of path exclusion patterns */
 	excludedPatterns: string;
+	/**
+	 * Whether `data.json` files of other plugins are uploaded to Google Drive.
+	 *
+	 * Off by default: these files store credentials (API keys, tokens) of other plugins and
+	 * used to be pushed to Drive in plaintext whenever end-to-end encryption was disabled.
+	 */
+	syncPluginData: boolean;
 	/** Whether End-to-End Encryption (E2EE) is enabled */
 	e2eeEnabled: boolean;
 	/** Passphrase used for AES-256-GCM zero-knowledge encryption */
@@ -105,6 +112,7 @@ export const DEFAULT_SETTINGS: Readonly<PluginSettings> = Object.freeze({
 	lastSyncedAt: 0,
 	changesToken: '',
 	excludedPatterns: '',
+	syncPluginData: false,
 	e2eeEnabled: false,
 	e2eePassword: '',
 	useDriveTrash: true,
