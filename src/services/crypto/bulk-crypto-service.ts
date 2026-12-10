@@ -9,6 +9,16 @@ import type ObsidianGoogleDrive from '../../main';
 import { decryptData, isEncrypted } from './crypto-service';
 import { activityLogger } from '../sync/activity-log-service';
 import { TIMINGS } from '../../constants';
+import { batchAsync } from '../../utils/batch';
+
+/**
+ * How many files are decrypted at the same time.
+ *
+ * Key derivation (100 000 PBKDF2 iterations) dominates the runtime of a full-vault
+ * decryption, and Web Crypto runs it off the main thread, so a small amount of parallelism
+ * shortens the operation noticeably without freezing the UI on mobile.
+ */
+const DECRYPT_CONCURRENCY = 4;
 
 /**
  * Result metrics for a bulk vault decryption operation.
@@ -49,21 +59,24 @@ export const decryptAllLocalFiles = async (
 	let decrypted = 0;
 	let failed = 0;
 
-	for (const file of files) {
-		try {
-			const buffer = await plugin.app.vault.readBinary(file);
-			if (isEncrypted(buffer)) {
-				const plaintext = await decryptData(buffer, password);
-				await plugin.modifyFile(file, plaintext);
-				decrypted++;
-				activityLogger.log('info', `Decrypted local file: ${file.path}`);
+	await batchAsync(
+		files.map((file) => async () => {
+			try {
+				const buffer = await plugin.app.vault.readBinary(file);
+				if (isEncrypted(buffer)) {
+					const plaintext = await decryptData(buffer, password);
+					await plugin.modifyFile(file, plaintext);
+					decrypted++;
+					activityLogger.log('info', `Decrypted local file: ${file.path}`);
+				}
+			} catch (error) {
+				failed++;
+				console.error(`Failed to decrypt file: ${file.path}`, error);
+				activityLogger.log('error', `Failed to decrypt local file: ${file.path}`);
 			}
-		} catch (error) {
-			failed++;
-			console.error(`Failed to decrypt file: ${file.path}`, error);
-			activityLogger.log('error', `Failed to decrypt local file: ${file.path}`);
-		}
-	}
+		}),
+		DECRYPT_CONCURRENCY,
+	);
 
 	if (!silent) {
 		if (decrypted > 0) {

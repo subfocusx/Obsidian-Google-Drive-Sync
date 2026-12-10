@@ -82,6 +82,61 @@ import { isEncrypted } from '../src/services/crypto/crypto-service';
 import { ConfirmUndoModal } from '../src/ui/confirm-undo-modal';
 
 describe('push', () => {
+	it('blocks a bulk deletion during auto-push and keeps the queue', async () => {
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+		const operations: Record<string, 'delete'> = {};
+		const driveIdToPath: Record<string, string> = {};
+		for (let index = 0; index < 10; index++) {
+			operations[`note-${index}.md`] = 'delete';
+			driveIdToPath[`id-${index}`] = `note-${index}.md`;
+		}
+
+		const drive = {
+			searchFiles: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async () => 'created-id'),
+			updateFile: vi.fn(async () => 'updated-id'),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: '.config',
+					adapter: { exists: vi.fn(async () => false) },
+					getAllLoadedFiles: vi.fn(() => []),
+					getAbstractFileByPath: vi.fn(() => null),
+					getFileByPath: vi.fn(() => null),
+					readBinary: vi.fn(async () => new ArrayBuffer(1)),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				operations,
+				driveIdToPath,
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+			resumeAutoPushIfNeeded: vi.fn(),
+		};
+
+		// Auto-push (skipConfirmation) must never wipe the vault on its own.
+		await push(plugin as never, true);
+
+		expect(drive.batchDelete).not.toHaveBeenCalled();
+		expect(Object.keys(plugin.settings.operations)).toHaveLength(10);
+	});
+
 	it('does nothing while another sync is running', async () => {
 		const plugin = { syncing: true, startSync: vi.fn() };
 
