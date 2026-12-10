@@ -66,6 +66,7 @@ export const push = async (
 		const deletes = operations.filter(([_, op]) => op === 'delete');
 		const creates = operations.filter(([_, op]) => op === 'create');
 		const modifies = operations.filter(([_, op]) => op === 'modify');
+		let massDeletionBlocked = false;
 
 		const pathsToIds = Object.fromEntries(
 			Object.entries(plugin.settings.driveIdToPath)
@@ -137,6 +138,7 @@ export const push = async (
 
 				if (skipConfirmation) {
 					deletionAllowed = false;
+					massDeletionBlocked = true;
 					new Notice(
 						`Google Drive sync blocked a bulk deletion: ${describeMassDeletion(
 							uniqueIds.length,
@@ -158,6 +160,7 @@ export const push = async (
 						).open();
 					});
 					if (!deletionAllowed) {
+						massDeletionBlocked = true;
 						activityLogger.log(
 							'info',
 							`Bulk deletion of ${uniqueIds.length} file(s) cancelled by user`,
@@ -419,7 +422,16 @@ export const push = async (
 
 		if (!(await plugin.endSync(syncNotice, false))) return;
 
-		if (Object.keys(plugin.settings.operations).length) {
+		const remainingOperations = Object.values(plugin.settings.operations);
+		const onlyBlockedDeletions =
+			massDeletionBlocked &&
+			remainingOperations.length > 0 &&
+			remainingOperations.every((op) => op === 'delete');
+
+		if (onlyBlockedDeletions) {
+			// Avoid looping auto-push every minute while waiting for manual confirmation.
+			plugin.clearAutoPushTimer?.();
+		} else if (remainingOperations.length) {
 			plugin.resumeAutoPushIfNeeded();
 		}
 

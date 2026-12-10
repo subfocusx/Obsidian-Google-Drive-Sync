@@ -50,8 +50,11 @@ export class ConfirmMassDeleteModal extends Modal {
 				.setText(`… and ${paths.length - MAX_LISTED_PATHS} more`);
 		}
 
+		const useDriveTrash = plugin.settings?.useDriveTrash !== false;
 		this.contentEl.createEl('p').setText(
-			'Deleted files are moved to the Google Drive trash and stay recoverable for 30 days.',
+			useDriveTrash
+				? 'Deleted files are moved to the Google Drive trash and stay recoverable for 30 days.'
+				: 'Google Drive trash is disabled in settings. Deleted files will be permanently removed from Google Drive and cannot be recovered.',
 		);
 
 		new Setting(this.contentEl)

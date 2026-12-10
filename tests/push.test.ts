@@ -2,16 +2,26 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('obsidian', () => {
 	class Element {
+		texts: string[] = [];
+		children: Element[] = [];
 		createEl() {
-			return new Element();
+			const child = new Element();
+			this.children.push(child);
+			return child;
 		}
 		createDiv() {
-			return new Element();
+			const child = new Element();
+			this.children.push(child);
+			return child;
 		}
 		createSpan() {
-			return new Element();
+			const child = new Element();
+			this.children.push(child);
+			return child;
 		}
-		setText() {}
+		setText(text = '') {
+			this.texts.push(text);
+		}
 		addClass() {}
 		empty() {}
 		append() {}
@@ -80,6 +90,7 @@ import { TFile, TFolder } from 'obsidian';
 import { push } from '../src/services/sync-push';
 import { isEncrypted } from '../src/services/crypto/crypto-service';
 import { ConfirmUndoModal } from '../src/ui/confirm-undo-modal';
+import { ConfirmMassDeleteModal } from '../src/ui/confirm-mass-delete-modal';
 
 describe('push', () => {
 	it('blocks a bulk deletion during auto-push and keeps the queue', async () => {
@@ -127,6 +138,7 @@ describe('push', () => {
 				return true;
 			}),
 			abortSync: vi.fn(),
+			clearAutoPushTimer: vi.fn(),
 			resumeAutoPushIfNeeded: vi.fn(),
 		};
 
@@ -135,6 +147,8 @@ describe('push', () => {
 
 		expect(drive.batchDelete).not.toHaveBeenCalled();
 		expect(Object.keys(plugin.settings.operations)).toHaveLength(10);
+		expect(plugin.resumeAutoPushIfNeeded).not.toHaveBeenCalled();
+		expect(plugin.clearAutoPushTimer).toHaveBeenCalled();
 	});
 
 	it('does nothing while another sync is running', async () => {
@@ -417,5 +431,37 @@ describe('ConfirmUndoModal', () => {
 		await modal.handleCreate('note.md');
 
 		expect(modal.t.deleteFile).toHaveBeenCalledWith(file);
+	});
+});
+
+describe('ConfirmMassDeleteModal', () => {
+	const collectTexts = (el: { texts?: string[]; children?: unknown[] }): string[] => [
+		...(el.texts ?? []),
+		...(el.children ?? []).flatMap((child) =>
+			collectTexts(child as { texts?: string[]; children?: unknown[] }),
+		),
+	];
+
+	it('states that deleted files go to the Drive trash when useDriveTrash is enabled', () => {
+		const modal = new ConfirmMassDeleteModal(
+			{ app: {}, settings: { useDriveTrash: true } } as never,
+			['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+			10,
+			vi.fn(),
+		);
+		const allText = collectTexts(modal.contentEl as never).join(' ');
+		expect(allText).toContain('Google Drive trash');
+		expect(allText).not.toContain('permanently removed');
+	});
+
+	it('warns about permanent deletion when useDriveTrash is disabled', () => {
+		const modal = new ConfirmMassDeleteModal(
+			{ app: {}, settings: { useDriveTrash: false } } as never,
+			['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+			10,
+			vi.fn(),
+		);
+		const allText = collectTexts(modal.contentEl as never).join(' ');
+		expect(allText).toContain('permanently removed');
 	});
 });
