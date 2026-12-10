@@ -208,3 +208,115 @@ describe('getDriveAgent', () => {
 		expect(formatErrorMessage(404, '   ')).toBe('HTTP 404');
 	});
 });
+
+describe('Access token refresh coordination', () => {
+	beforeEach(() => {
+		mocks.notices.length = 0;
+		mocks.requestUrl.mockReset();
+	});
+
+	const deferred = () => {
+		let resolve: (value: unknown) => void = () => undefined;
+		const promise = new Promise<unknown>((r) => {
+			resolve = r;
+		});
+		return { promise, resolve };
+	};
+
+	const isTokenEndpoint = (url: string): boolean =>
+		url.includes('oauth2.googleapis.com');
+
+	it('performs a single token exchange for concurrent refreshes', async () => {
+		const pending = deferred();
+		mocks.requestUrl.mockImplementation(() => pending.promise);
+		const plugin = createPlugin();
+
+		const refreshes = Array.from({ length: 10 }, () =>
+			refreshAccessToken(plugin as never),
+		);
+		await vi.waitFor(() => expect(mocks.requestUrl).toHaveBeenCalled());
+		pending.resolve(response(200, { access_token: 'fresh', expires_in: 3600 }));
+
+		const results = await Promise.all(refreshes);
+
+		expect(mocks.requestUrl).toHaveBeenCalledOnce();
+		expect(results.map((result) => result?.token)).toEqual(
+			Array.from({ length: 10 }, () => 'fresh'),
+		);
+	});
+
+	it('performs a single token exchange for concurrent Drive requests', async () => {
+		mocks.requestUrl.mockImplementation(async ({ url }: { url: string }) =>
+			isTokenEndpoint(url)
+				? response(200, { access_token: 'fresh', expires_in: 3600 })
+				: response(200, { id: 'file-id' }),
+		);
+		const plugin = createPlugin();
+		// Expired but present: every request needs a refresh before it can run.
+		plugin.accessToken = { token: 'stale', expiresAt: Date.now() - 1_000 };
+		const agent = getDriveAgent(plugin as never);
+
+		const requests = Array.from({ length: 10 }, () =>
+			agent.get('drive/v3/files').json<{ id: string }>(),
+		);
+
+		await expect(Promise.all(requests)).resolves.toHaveLength(10);
+		expect(
+			mocks.requestUrl.mock.calls.filter(([options]) =>
+				isTokenEndpoint((options as { url: string }).url),
+			),
+		).toHaveLength(1);
+	});
+
+	it('fails the Drive request instead of sending an expired token', async () => {
+		mocks.requestUrl.mockImplementation(async ({ url }: { url: string }) => {
+			if (isTokenEndpoint(url)) return response(400, { error: 'invalid_grant' });
+			return response(200, { id: 'file-id' });
+		});
+		const plugin = createPlugin();
+		plugin.accessToken = { token: 'stale', expiresAt: Date.now() - 1_000 };
+
+		await expect(
+			getDriveAgent(plugin as never).get('drive/v3/files').json(),
+		).rejects.toThrow('authentication expired');
+		expect(
+			mocks.requestUrl.mock.calls.filter(([options]) =>
+				!isTokenEndpoint((options as { url: string }).url),
+			),
+		).toHaveLength(0);
+	});
+
+	it('shows the rejected token notice only once', async () => {
+		mocks.requestUrl.mockResolvedValue(response(400, { error: 'invalid_grant' }));
+		const plugin = createPlugin();
+
+		await refreshAccessToken(plugin as never);
+		await refreshAccessToken(plugin as never);
+		await refreshAccessToken(plugin as never);
+
+		expect(mocks.requestUrl).toHaveBeenCalledTimes(3);
+		expect(
+			mocks.notices.filter((notice) => notice.includes('refresh token was rejected')),
+		).toHaveLength(1);
+	});
+
+	it('does not deduplicate an explicitly supplied refresh token', async () => {
+		const pending = deferred();
+		mocks.requestUrl.mockImplementation(({ body }: { body?: string }) =>
+			body?.includes('replacement-token')
+				? Promise.resolve(response(200, { access_token: 'replacement', expires_in: 3600 }))
+				: pending.promise,
+		);
+		const plugin = createPlugin();
+
+		const stored = refreshAccessToken(plugin as never);
+		await vi.waitFor(() => expect(mocks.requestUrl).toHaveBeenCalledTimes(1));
+		await expect(
+			refreshAccessToken(plugin as never, 'replacement-token'),
+		).resolves.toEqual(expect.objectContaining({ token: 'replacement' }));
+
+		pending.resolve(response(200, { access_token: 'fresh', expires_in: 3600 }));
+		await expect(stored).resolves.toEqual(expect.objectContaining({ token: 'fresh' }));
+		expect(mocks.requestUrl).toHaveBeenCalledTimes(2);
+	});
+});

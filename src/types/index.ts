@@ -81,10 +81,23 @@ export interface PluginSettings {
 	changesToken: string;
 	/** Newline-separated list of path exclusion patterns */
 	excludedPatterns: string;
+	/**
+	 * Whether `data.json` files of other plugins are uploaded to Google Drive.
+	 *
+	 * Off by default: these files store credentials (API keys, tokens) of other plugins and
+	 * used to be pushed to Drive in plaintext whenever end-to-end encryption was disabled.
+	 */
+	syncPluginData: boolean;
 	/** Whether End-to-End Encryption (E2EE) is enabled */
 	e2eeEnabled: boolean;
 	/** Passphrase used for AES-256-GCM zero-knowledge encryption */
 	e2eePassword: string;
+	/**
+	 * Whether files removed locally are moved to the Google Drive trash instead of being
+	 * deleted permanently. Enabled by default: the trash keeps a deleted file recoverable
+	 * for 30 days, while a permanent delete bypasses it entirely.
+	 */
+	useDriveTrash: boolean;
 }
 
 /** Default plugin configuration values */
@@ -99,8 +112,10 @@ export const DEFAULT_SETTINGS: Readonly<PluginSettings> = Object.freeze({
 	lastSyncedAt: 0,
 	changesToken: '',
 	excludedPatterns: '',
+	syncPluginData: false,
 	e2eeEnabled: false,
 	e2eePassword: '',
+	useDriveTrash: true,
 });
 
 /** Temporary in-memory access token state */

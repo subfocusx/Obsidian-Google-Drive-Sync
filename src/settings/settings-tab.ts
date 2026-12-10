@@ -115,6 +115,24 @@ export class SettingsTab extends PluginSettingTab {
 				},
 			},
 			{
+				name: 'Move deleted files to Google Drive trash',
+				desc: 'Files removed from the vault are moved to the Drive trash (recoverable for 30 days) instead of being deleted permanently. Turn this off only if you want deletions to free up storage immediately.',
+				control: {
+					type: 'toggle',
+					key: 'useDriveTrash',
+					defaultValue: true,
+				},
+			},
+			{
+				name: 'Sync plugin settings files',
+				desc: 'Upload the data.json file of your other plugins to Google Drive. These files contain API keys and access tokens of those plugins, so they leave your vault unprotected unless End-to-End Encryption is enabled. Files are uploaded the next time they change.',
+				control: {
+					type: 'toggle',
+					key: 'syncPluginData',
+					defaultValue: false,
+				},
+			},
+			{
 				name: 'Excluded patterns',
 				desc: 'Paths or patterns to ignore during sync, separated by newlines or commas (e.g. *.tmp, temp/, private/**).',
 				control: {

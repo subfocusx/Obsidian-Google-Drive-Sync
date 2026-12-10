@@ -33,7 +33,6 @@ export const isDownloadableFile = (mimeType?: string): boolean => {
 
 const BLACKLISTED_CONFIG_FILES: readonly string[] = DRIVE_FS.BLACKLISTED_CONFIG_FILES;
 const WHITELISTED_PLUGIN_FILES: readonly string[] = DRIVE_FS.WHITELISTED_PLUGIN_FILES;
-
 const escapeQueryValue = (value: string): string =>
 	value.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
 
@@ -509,6 +508,31 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		}
 	};
 
+	/**
+	 * Builds the nested HTTP request of one batch entry.
+	 *
+	 * Deleting through `DELETE /drive/v3/files/{id}` removes the file permanently and skips
+	 * the Drive trash entirely, so a wrong rename, a sync mistake, or a mis-click in Obsidian
+	 * destroyed the only remote copy. `PATCH {"trashed":true}` keeps the file recoverable
+	 * from the Drive trash for 30 days, which is what every other sync tool does.
+	 *
+	 * @param fileId - Google Drive file ID.
+	 * @param useTrash - Whether to move the file to the Drive trash instead of deleting it.
+	 * @returns HTTP request lines of the batch entry.
+	 */
+	const buildDeleteRequest = (
+		fileId: string,
+		useTrash: boolean,
+	): string[] =>
+		useTrash
+			? [
+					`PATCH /drive/v3/files/${fileId} HTTP/1.1`,
+					'Content-Type: application/json',
+					'',
+					'{"trashed":true}',
+				]
+			: [`DELETE /drive/v3/files/${fileId} HTTP/1.1`, ''];
+
 	const batchDelete = async (ids: string[]): Promise<boolean | undefined> => {
 		// The vault's root folder on Drive must never be deleted: `driveIdToPath` used to map
 		// it to the empty vault path, which turned it into a regular deletion candidate.
@@ -518,6 +542,8 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 			),
 		];
 		if (!targets.length) return true;
+
+		const useTrash = t.settings.useDriveTrash !== false;
 
 		for (let offset = 0; offset < targets.length; offset += 100) {
 			const batch = targets.slice(offset, offset + 100);
@@ -530,8 +556,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 							'Content-Type: application/http',
 							`Content-ID: <request_${offset + index + 1}>`,
 							'',
-							`DELETE /drive/v3/files/${fileId} HTTP/1.1`,
-							'',
+							...buildDeleteRequest(fileId, useTrash),
 						].join('\r\n'),
 					)
 					.concat(`--${boundary}--`)
@@ -602,6 +627,28 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		await Promise.all(validFiles.map((file) => t.deleteFile(file)));
 	};
 
+	/**
+	 * Tells whether a file inside a plugin folder belongs to the synced configuration.
+	 *
+	 * `data.json` is only synced on explicit opt-in: it holds credentials (API keys, OAuth
+	 * tokens, ...) of every installed plugin, and it used to be uploaded to Google Drive in
+	 * plaintext whenever end-to-end encryption was disabled. Keeping the toggle off means
+	 * plugin settings no longer travel between devices, while nothing secret leaves the
+	 * vault.
+	 *
+	 * @param path - Vault path of a plugin file.
+	 * @returns True when the file should be uploaded to Google Drive.
+	 */
+	const isSyncablePluginFile = (path: string): boolean => {
+		const fileName = fileNameFromPath(path);
+		if (WHITELISTED_PLUGIN_FILES.includes(fileName)) return true;
+
+		return (
+			t.settings.syncPluginData === true &&
+			fileName === DRIVE_FS.PLUGIN_DATA_FILE_NAME
+		);
+	};
+
 	const getConfigFilesToSync = async (): Promise<string[]> => {
 		const configFilesToSync: string[] = [];
 		const { vault } = t.app;
@@ -638,11 +685,7 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 							const files = await adapter.list(pluginFolder);
 							await Promise.all(
 								files.files
-									.filter((path) =>
-										WHITELISTED_PLUGIN_FILES.includes(
-											fileNameFromPath(path),
-										),
-									)
+									.filter(isSyncablePluginFile)
 									.map(async (path) => {
 										const file = await adapter.stat(path);
 										if (
