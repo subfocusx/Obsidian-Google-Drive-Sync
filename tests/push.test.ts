@@ -89,6 +89,7 @@ vi.mock('obsidian', () => {
 import { TFile, TFolder } from 'obsidian';
 import { push } from '../src/services/sync-push';
 import { isEncrypted } from '../src/services/crypto/crypto-service';
+import { computeMd5 } from '../src/services/sync/hash-service';
 import { ConfirmUndoModal } from '../src/ui/confirm-undo-modal';
 import { ConfirmMassDeleteModal } from '../src/ui/confirm-mass-delete-modal';
 
@@ -149,6 +150,141 @@ describe('push', () => {
 		expect(Object.keys(plugin.settings.operations)).toHaveLength(10);
 		expect(plugin.resumeAutoPushIfNeeded).not.toHaveBeenCalled();
 		expect(plugin.clearAutoPushTimer).toHaveBeenCalled();
+	});
+
+	it('remembers the synchronized content of uploaded notes', async () => {
+		const root = { path: '' };
+		const created = new TFile();
+		const modified = new TFile();
+		Object.assign(created, { path: 'new.md', name: 'new.md', parent: root });
+		Object.assign(modified, {
+			path: 'changed.md',
+			name: 'changed.md',
+			parent: root,
+		});
+		const files = new Map<string, TFile>([
+			[created.path, created],
+			[modified.path, modified],
+		]);
+		const plaintext = new Uint8Array([1, 2, 3]).buffer;
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+		const drive = {
+			searchFiles: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async () => 'created-id'),
+			updateFile: vi.fn(async () => 'updated-id'),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: '.config',
+					adapter: { exists: vi.fn(async () => true) },
+					getAllLoadedFiles: vi.fn(() => [...files.values()]),
+					getAbstractFileByPath: vi.fn((path: string) => files.get(path)),
+					getFileByPath: vi.fn((path: string) => files.get(path)),
+					readBinary: vi.fn(async () => plaintext),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				operations: {
+					'new.md': 'create',
+					'changed.md': 'modify',
+				},
+				driveIdToPath: {
+					'changed-id': 'changed.md',
+					'deleted-id': 'deleted.md',
+				},
+				syncedHashes: {
+					'deleted.md': computeMd5(plaintext),
+				} as Record<string, string>,
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+			resumeAutoPushIfNeeded: vi.fn(),
+		};
+
+		await push(plugin as never, true);
+
+		expect(plugin.settings.syncedHashes['new.md']).toBe(computeMd5(plaintext));
+		expect(plugin.settings.syncedHashes['changed.md']).toBe(
+			computeMd5(plaintext),
+		);
+		// A path that no longer exists must not keep a stale base around.
+		expect(plugin.settings.syncedHashes).not.toHaveProperty('deleted.md');
+	});
+
+	it('stores the plaintext hash of an encrypted upload', async () => {
+		const root = { path: '' };
+		const created = new TFile();
+		Object.assign(created, { path: 'secret.md', name: 'secret.md', parent: root });
+		const plaintext = new TextEncoder().encode('# secret note').buffer;
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+		const drive = {
+			searchFiles: vi.fn(async () => []),
+			getChanges: vi.fn(async () => ({ changes: [] })),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async (_blob: Blob) => 'created-id'),
+			updateFile: vi.fn(async () => 'updated-id'),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: '.config',
+					adapter: { exists: vi.fn(async () => true) },
+					getAllLoadedFiles: vi.fn(() => [created]),
+					getAbstractFileByPath: vi.fn(() => created),
+					getFileByPath: vi.fn(() => created),
+					readBinary: vi.fn(async () => plaintext),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				operations: { 'secret.md': 'create' },
+				driveIdToPath: {},
+				syncedHashes: {} as Record<string, string>,
+				e2eeEnabled: true,
+				e2eePassword: 'vault-passphrase',
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+			resumeAutoPushIfNeeded: vi.fn(),
+		};
+
+		await push(plugin as never, true);
+
+		// The base must be comparable with pull, which hashes the decrypted remote note.
+		expect(plugin.settings.syncedHashes['secret.md']).toBe(
+			computeMd5(plaintext),
+		);
+		const uploaded = drive.uploadFile.mock.calls[0]![0];
+		const uploadedBytes = new Uint8Array(await uploaded.arrayBuffer());
+		expect(computeMd5(new Uint8Array(uploadedBytes).buffer)).not.toBe(
+			computeMd5(plaintext),
+		);
 	});
 
 	it('does nothing while another sync is running', async () => {

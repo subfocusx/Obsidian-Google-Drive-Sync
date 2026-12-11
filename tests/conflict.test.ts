@@ -13,6 +13,7 @@ vi.mock('obsidian', () => ({
 import {
 	formatConflictPath,
 	resolveConflictCopy,
+	resolveLocalConflictCopy,
 } from '../src/services/sync/conflict-manager';
 
 describe('Conflict Manager', () => {
@@ -54,6 +55,58 @@ describe('Conflict Manager', () => {
 			'2026-11-26T15:30:00Z',
 		);
 		expect(notices[0]).toContain('Conflict detected on "Project.md"');
+	});
+
+	it('preserves the local version and names it in the notice', async () => {
+		const createFile = vi.fn(async () => undefined);
+		const plugin = { createFile } as never;
+		const content = new TextEncoder().encode('local draft').buffer;
+
+		const conflictPath = await resolveLocalConflictCopy(
+			plugin,
+			'Daily/2026-12-11.md',
+			content,
+			1_766_000_000_000,
+		);
+
+		expect(conflictPath).toMatch(
+			/^Daily\/2026-12-11 \(Conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/,
+		);
+		expect(createFile).toHaveBeenCalledWith(
+			conflictPath,
+			content,
+			1_766_000_000_000,
+		);
+		expect(notices[0]).toContain('Local version saved as');
+	});
+
+	it('does not duplicate a local draft that is already preserved', async () => {
+		const content = new TextEncoder().encode('local draft').buffer;
+		const existing = {
+			path: 'Daily/2026-12-11 (Conflict 2026-12-11 120000).md',
+			name: 'Daily/2026-12-11 (Conflict 2026-12-11 120000).md'.split('/').pop(),
+			parent: { path: 'Daily' },
+			stat: { size: content.byteLength },
+		};
+		const createFile = vi.fn(async () => undefined);
+		const plugin = {
+			createFile,
+			app: {
+				vault: {
+					getFiles: () => [existing],
+					readBinary: async () => content,
+				},
+			},
+		} as never;
+
+		const conflictPath = await resolveLocalConflictCopy(
+			plugin,
+			'Daily/2026-12-11.md',
+			content,
+		);
+
+		expect(conflictPath).toBe(existing.path);
+		expect(createFile).not.toHaveBeenCalled();
 	});
 
 	it('reuses an existing identical conflict copy instead of duplicating it', async () => {

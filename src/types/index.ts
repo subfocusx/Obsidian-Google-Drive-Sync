@@ -98,6 +98,14 @@ export interface PluginSettings {
 	 * for 30 days, while a permanent delete bypasses it entirely.
 	 */
 	useDriveTrash: boolean;
+	/**
+	 * MD5 of the plaintext content that was last synchronized for every path.
+	 *
+	 * This is the "base" of the three-way merge in the pull service: with it, a note that
+	 * changed on one device only is reconciled silently, while a real conflict (both sides
+	 * changed) still preserves both versions.
+	 */
+	syncedHashes: Record<string, string>;
 }
 
 /** Default plugin configuration values */
@@ -116,6 +124,7 @@ export const DEFAULT_SETTINGS: Readonly<PluginSettings> = Object.freeze({
 	e2eeEnabled: false,
 	e2eePassword: '',
 	useDriveTrash: true,
+	syncedHashes: {},
 });
 
 /** Temporary in-memory access token state */

@@ -114,6 +114,32 @@ describe('ObsidianGoogleDrive operation tracking', () => {
 		expect(setTimeout).not.toHaveBeenCalled();
 	});
 
+	it('forgets the synchronized content of a deleted note', () => {
+		const plugin = createPlugin();
+		plugin.settings.syncedHashes = { 'note.md': 'a'.repeat(32) };
+		const file = new TFile();
+		Object.assign(file, { path: 'note.md' });
+
+		plugin.handleDelete(file);
+
+		expect(plugin.settings.syncedHashes).not.toHaveProperty('note.md');
+	});
+
+	it('keeps the synchronized content when a note is renamed', () => {
+		const plugin = createPlugin();
+		plugin.settings.syncedHashes = { 'old.md': 'b'.repeat(32) };
+		const file = new TFile();
+		Object.assign(file, { path: 'new.md' });
+
+		plugin.handleRename(file, 'old.md');
+
+		expect(plugin.settings.syncedHashes).not.toHaveProperty('old.md');
+		expect(plugin.settings.syncedHashes).toHaveProperty(
+			'new.md',
+			'b'.repeat(32),
+		);
+	});
+
 	it('cancels a pending create when the file is deleted', () => {
 		const plugin = createPlugin();
 		plugin.settings.operations['note.md'] = 'create';

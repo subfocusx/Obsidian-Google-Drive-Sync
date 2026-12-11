@@ -100,6 +100,46 @@ export const resolveConflictCopy = async (
 	originalPath: string,
 	remoteContent: ArrayBuffer,
 	remoteModifiedTime?: string | number | Date,
+): Promise<string> =>
+	preserveConflictContent(plugin, originalPath, remoteContent, remoteModifiedTime, 'remote');
+
+/**
+ * Preserves the local version of a note in a conflict copy.
+ *
+ * Used when Drive holds the newer version and becomes the note again: the local edits are
+ * not dropped, they move into the timestamped copy next to the note instead of overwriting
+ * the newer remote content.
+ *
+ * @param plugin - Plugin instance.
+ * @param originalPath - Relative path of the original conflicting file.
+ * @param localContent - Current local (plaintext) content.
+ * @param localModifiedTime - Optional modification time of the local version.
+ * @returns The relative path of the created conflict copy.
+ */
+export const resolveLocalConflictCopy = async (
+	plugin: ObsidianGoogleDrive,
+	originalPath: string,
+	localContent: ArrayBuffer,
+	localModifiedTime?: string | number | Date,
+): Promise<string> =>
+	preserveConflictContent(plugin, originalPath, localContent, localModifiedTime, 'local');
+
+/**
+ * Writes a competing version of a note to a timestamped conflict copy.
+ *
+ * @param plugin - Plugin instance.
+ * @param originalPath - Relative path of the original conflicting file.
+ * @param content - Content to preserve in the copy.
+ * @param modifiedTime - Optional modification time to apply to the copy.
+ * @param origin - Which side the preserved content came from, used in the log/notice text.
+ * @returns The relative path of the created (or reused) conflict copy.
+ */
+const preserveConflictContent = async (
+	plugin: ObsidianGoogleDrive,
+	originalPath: string,
+	content: ArrayBuffer,
+	modifiedTime: string | number | Date | undefined,
+	origin: 'remote' | 'local',
 ): Promise<string> => {
 	// The conflicting remote version does not change between two syncs, so re-running pull
 	// used to duplicate the same untouched copy over and over (one file per sync, with the
@@ -108,7 +148,7 @@ export const resolveConflictCopy = async (
 	const existingCopy = await findIdenticalConflictCopy(
 		plugin,
 		originalPath,
-		remoteContent,
+		content,
 	);
 	if (existingCopy) {
 		activityLogger.log(
@@ -120,18 +160,18 @@ export const resolveConflictCopy = async (
 	}
 
 	const conflictPath = formatConflictPath(originalPath);
-	await plugin.createFile(conflictPath, remoteContent, remoteModifiedTime);
+	await plugin.createFile(conflictPath, content, modifiedTime);
 
 	const filename = originalPath.split('/').pop() || originalPath;
 	const conflictFilename = conflictPath.split('/').pop() || conflictPath;
 
 	new Notice(
-		`Conflict detected on "${filename}". Remote version saved as "${conflictFilename}".`,
+		`Conflict detected on "${filename}". ${origin === 'remote' ? 'Remote' : 'Local'} version saved as "${conflictFilename}".`,
 		8000,
 	);
 	activityLogger.log(
 		'conflict',
-		`Conflict copy created: "${conflictFilename}"`,
+		`Conflict copy created from the ${origin} version: "${conflictFilename}"`,
 		originalPath,
 	);
 	console.warn(`[Sync Conflict] Conflict copy created for ${originalPath} -> ${conflictPath}`);

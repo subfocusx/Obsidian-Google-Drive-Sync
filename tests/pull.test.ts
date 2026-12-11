@@ -32,6 +32,7 @@ vi.mock('obsidian', () => {
 import { pull } from '../src/services/sync-pull';
 import { TFile } from 'obsidian';
 import { encryptData } from '../src/services/crypto/crypto-service';
+import { computeMd5 } from '../src/services/sync/hash-service';
 
 const createPlugin = () => {
 	const adapter = {
@@ -74,6 +75,7 @@ const createPlugin = () => {
 			operations: {} as Record<string, 'create' | 'delete' | 'modify'>,
 			e2eeEnabled: false,
 			e2eePassword: '',
+			syncedHashes: {} as Record<string, string>,
 		},
 		drive: {
 			searchFiles: vi.fn(
@@ -702,5 +704,312 @@ describe('pull', () => {
 			plaintext,
 			'2026-02-01T00:00:00.000Z',
 		);
+	});
+});
+
+describe('pull: three-way reconciliation', () => {
+	const encoder = new TextEncoder();
+	const remoteFile = (path: string, modifiedTime: string, id = 'remote-id') => ({
+		id,
+		mimeType: 'text/markdown',
+		properties: { path },
+		modifiedTime,
+	});
+	const localNote = (path: string, mtime: number) =>
+		Object.assign(new TFile(), { path, stat: { mtime } });
+
+	const prepare = (
+		local: { path: string; content: string; mtime: number },
+		remote: { content: string; modifiedTime: string },
+		settings: Record<string, unknown> = {},
+	) => {
+		const plugin = createPlugin();
+		const note = localNote(local.path, local.mtime);
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([note]);
+		plugin.app.vault.getFileByPath.mockReturnValue(note);
+		plugin.app.vault.readBinary.mockResolvedValue(
+			encoder.encode(local.content).buffer,
+		);
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			remoteFile(local.path, remote.modifiedTime),
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => encoder.encode(remote.content).buffer),
+		});
+		Object.assign(plugin.settings, settings);
+		return { plugin, note };
+	};
+
+	const REMOTE_DAY = '2026-12-11T11:23:41.179Z';
+	const REMOTE_MS = Date.parse(REMOTE_DAY);
+	const OLDER = REMOTE_MS - 60_000;
+	const NEWER = REMOTE_MS + 60_000;
+
+	it('applies a remote edit when the vault copy is unchanged since the last sync', async () => {
+		// The exact situation that produced endless conflict copies: the phone appended to
+		// the daily note while this device had the note open but unchanged.
+		const { plugin, note } = prepare(
+			{ path: 'Daily/2026-12-11.md', content: 'old', mtime: OLDER },
+			{ content: 'new from phone', modifiedTime: REMOTE_DAY },
+			{
+				syncedHashes: { 'Daily/2026-12-11.md': computeMd5(encoder.encode('old').buffer) },
+				operations: { 'Daily/2026-12-11.md': 'modify' },
+			},
+		);
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.modifyFile).toHaveBeenCalledWith(
+			note,
+			encoder.encode('new from phone').buffer,
+			REMOTE_DAY,
+		);
+		expect(plugin.settings.operations).toEqual({});
+		expect(plugin.settings.syncedHashes?.['Daily/2026-12-11.md']).toBe(
+			computeMd5(encoder.encode('new from phone').buffer),
+		);
+	});
+
+	it('gives the note to the newer remote version and preserves the local edit', async () => {
+		const { plugin, note } = prepare(
+			{ path: 'Daily/2026-12-11.md', content: 'local draft', mtime: OLDER },
+			{ content: 'remote expansion', modifiedTime: REMOTE_DAY },
+			{
+				syncedHashes: { 'Daily/2026-12-11.md': computeMd5(encoder.encode('base').buffer) },
+				operations: { 'Daily/2026-12-11.md': 'modify' },
+			},
+		);
+
+		await pull(plugin as never, true);
+
+		// Drive is newer: it becomes the note again...
+		expect(plugin.modifyFile).toHaveBeenCalledWith(
+			note,
+			encoder.encode('remote expansion').buffer,
+			REMOTE_DAY,
+		);
+		// ...and the local draft survives in a timestamped copy instead of being pushed over it.
+		expect(plugin.createFile).toHaveBeenCalledOnce();
+		const [conflictPath, conflictContent] = plugin.createFile.mock.calls[0]!;
+		expect(conflictPath).toMatch(
+			/^Daily\/2026-12-11 \(Conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/,
+		);
+		expect(conflictContent).toEqual(encoder.encode('local draft').buffer);
+		expect(plugin.settings.operations).toEqual({});
+		expect(plugin.settings.syncedHashes?.['Daily/2026-12-11.md']).toBe(
+			computeMd5(encoder.encode('remote expansion').buffer),
+		);
+	});
+
+	it('keeps the newer local edit and preserves the remote version', async () => {
+		const { plugin, note } = prepare(
+			{ path: 'Daily/2026-12-11.md', content: 'local newer', mtime: NEWER },
+			{ content: 'remote older', modifiedTime: REMOTE_DAY },
+			{
+				syncedHashes: { 'Daily/2026-12-11.md': computeMd5(encoder.encode('base').buffer) },
+				operations: { 'Daily/2026-12-11.md': 'modify' },
+			},
+		);
+
+		await pull(plugin as never, true);
+
+		expect(plugin.modifyFile).not.toHaveBeenCalled();
+		expect(plugin.createFile).toHaveBeenCalledOnce();
+		const [, conflictContent] = plugin.createFile.mock.calls[0]!;
+		expect(conflictContent).toEqual(encoder.encode('remote older').buffer);
+		// The local version is the newer one, so it stays queued for the push.
+		expect(plugin.settings.operations[note.path]).toBe('modify');
+	});
+
+	it('does not create a second copy for the same remote version', async () => {
+		const files = {
+			'Daily/2026-12-11.md': computeMd5(encoder.encode('base').buffer),
+		};
+		const first = prepare(
+			{ path: 'Daily/2026-12-11.md', content: 'local newer', mtime: NEWER },
+			{ content: 'remote older', modifiedTime: REMOTE_DAY },
+			{ syncedHashes: { ...files }, operations: { 'Daily/2026-12-11.md': 'modify' } },
+		);
+		await pull(first.plugin as never, true);
+		expect(first.plugin.createFile).toHaveBeenCalledOnce();
+
+		// Next sync: the vault still holds the newer local edit, Drive still holds the same
+		// remote version that was just preserved, and the base has advanced to it.
+		const second = prepare(
+			{ path: 'Daily/2026-12-11.md', content: 'local newer', mtime: NEWER },
+			{ content: 'remote older', modifiedTime: REMOTE_DAY },
+			{
+				syncedHashes: { ...first.plugin.settings.syncedHashes },
+				operations: { 'Daily/2026-12-11.md': 'modify' },
+			},
+		);
+		await pull(second.plugin as never, true);
+
+		expect(second.plugin.createFile).not.toHaveBeenCalled();
+		expect(second.plugin.settings.operations['Daily/2026-12-11.md']).toBe('modify');
+		expect(second.plugin.modifyFile).not.toHaveBeenCalled();
+	});
+
+	it('leaves identical content alone and records it as the new base', async () => {
+		const shared = 'identical note';
+		const { plugin, note } = prepare(
+			{ path: 'note.md', content: shared, mtime: OLDER },
+			{ content: shared, modifiedTime: REMOTE_DAY },
+			{ operations: { 'note.md': 'modify' } },
+		);
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.modifyFile).not.toHaveBeenCalled();
+		expect(plugin.settings.operations).toEqual({});
+		expect(plugin.settings.syncedHashes?.[note.path]).toBe(
+			computeMd5(encoder.encode(shared).buffer),
+		);
+	});
+
+	it('falls back to a conflict when the path has no sync history', async () => {
+		const { plugin } = prepare(
+			{ path: 'Daily/2026-12-04.md', content: 'local', mtime: NEWER },
+			{ content: 'remote', modifiedTime: REMOTE_DAY },
+			{ operations: { 'Daily/2026-12-04.md': 'create' } },
+		);
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).toHaveBeenCalledOnce();
+		expect(plugin.settings.operations['Daily/2026-12-04.md']).toBe('modify');
+	});
+
+	it('compares decrypted content when Drive holds an encrypted note', async () => {
+		const plaintext = 'encrypted on the wire, identical locally';
+		const encrypted = await encryptData(
+			encoder.encode(plaintext).buffer,
+			'vault-passphrase',
+		);
+		const plugin = createPlugin();
+		const note = localNote('secret.md', OLDER);
+		plugin.app.vault.getFileByPath.mockReturnValue(note);
+		plugin.app.vault.readBinary.mockResolvedValue(
+			encoder.encode(plaintext).buffer,
+		);
+		plugin.settings.e2eePassword = 'vault-passphrase';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			remoteFile('secret.md', REMOTE_DAY),
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => encrypted),
+		});
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.modifyFile).not.toHaveBeenCalled();
+		expect(plugin.settings.syncedHashes?.['secret.md']).toBe(
+			computeMd5(encoder.encode(plaintext).buffer),
+		);
+	});
+
+	it('writes plaintext when an identical note is stored encrypted locally', async () => {
+		const plaintext = 'note after a manual Drive download';
+		const encrypted = await encryptData(
+			encoder.encode(plaintext).buffer,
+			'vault-passphrase',
+		);
+		const plugin = createPlugin();
+		const note = localNote('downloaded.md', OLDER);
+		plugin.app.vault.getFileByPath.mockReturnValue(note);
+		plugin.app.vault.readBinary.mockResolvedValue(encrypted);
+		plugin.settings.e2eePassword = 'vault-passphrase';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			remoteFile('downloaded.md', REMOTE_DAY),
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => encoder.encode(plaintext).buffer),
+		});
+
+		await pull(plugin as never, true);
+
+		expect(plugin.createFile).not.toHaveBeenCalled();
+		expect(plugin.modifyFile).toHaveBeenCalledWith(
+			note,
+			encoder.encode(plaintext).buffer,
+			REMOTE_DAY,
+		);
+	});
+});
+
+describe('pull: reconciliation edge cases', () => {
+	const encoder = new TextEncoder();
+
+	it('keeps the previous base when writing the downloaded note fails', async () => {
+		const plugin = createPlugin();
+		const note = Object.assign(new TFile(), {
+			path: 'note.md',
+			stat: { mtime: 1_000 },
+		});
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([note]);
+		plugin.app.vault.getFileByPath.mockReturnValue(note);
+		plugin.app.vault.readBinary.mockResolvedValue(
+			encoder.encode('old').buffer,
+		);
+		plugin.settings.syncedHashes = {
+			'note.md': computeMd5(encoder.encode('old').buffer),
+		};
+		plugin.modifyFile.mockRejectedValue(new Error('disk full'));
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'note-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'note.md' },
+				modifiedTime: '2026-12-11T11:23:41.179Z',
+			},
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => encoder.encode('new').buffer),
+		});
+
+		// The failing write aborts the cycle instead of pretending the note is in sync.
+		await expect(pull(plugin as never, true)).resolves.toBe(false);
+
+		// The base still describes the local content, so the next pull retries the download
+		// instead of treating the stale local copy as synchronized.
+		expect(plugin.settings.syncedHashes?.['note.md']).toBe(
+			computeMd5(encoder.encode('old').buffer),
+		);
+	});
+
+	it('keeps the local version when no modification time is available', async () => {
+		const plugin = createPlugin();
+		const note = Object.assign(new TFile(), { path: 'note.md' });
+		plugin.app.vault.getAllLoadedFiles.mockReturnValue([note]);
+		plugin.app.vault.getFileByPath.mockReturnValue(note);
+		plugin.app.vault.readBinary.mockResolvedValue(
+			encoder.encode('local').buffer,
+		);
+		plugin.settings.syncedHashes = {
+			'note.md': computeMd5(encoder.encode('base').buffer),
+		};
+		plugin.settings.operations['note.md'] = 'modify';
+		plugin.drive.searchFiles.mockResolvedValueOnce([
+			{
+				id: 'note-id',
+				mimeType: 'text/markdown',
+				properties: { path: 'note.md' },
+				modifiedTime: '2026-12-11T11:23:41.179Z',
+			},
+		]);
+		plugin.drive.getFile.mockReturnValue({
+			arrayBuffer: vi.fn(async () => encoder.encode('remote').buffer),
+		});
+
+		await pull(plugin as never, true);
+
+		// Without a timestamp the plugin keeps its historical behaviour: the local copy stays
+		// and the remote version is preserved in a conflict copy.
+		expect(plugin.modifyFile).not.toHaveBeenCalled();
+		expect(plugin.createFile).toHaveBeenCalledOnce();
+		expect(plugin.settings.operations['note.md']).toBe('modify');
 	});
 });

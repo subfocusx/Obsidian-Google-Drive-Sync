@@ -15,8 +15,16 @@ import {
 	unSplitPath,
 } from './drive-client';
 import { refreshAccessToken } from './drive-agent';
-import { areHashesEqual, computeMd5 } from './sync/hash-service';
-import { resolveConflictCopy } from './sync/conflict-manager';
+import { computeMd5 } from './sync/hash-service';
+import {
+	decideSync,
+	getSyncedHash,
+	rememberSyncedHash,
+} from './sync/reconcile';
+import {
+	resolveConflictCopy,
+	resolveLocalConflictCopy,
+} from './sync/conflict-manager';
 import { activityLogger } from './sync/activity-log-service';
 import { isPathExcluded, parseExclusionPatterns } from './sync/exclusion';
 import { decryptData, isEncrypted } from './crypto/crypto-service';
@@ -324,17 +332,8 @@ export const pull = async (
 					const localFile =
 						vault.getFileByPath(path) ||
 						(await adapter.stat(path))?.type === 'file';
-					const operation = t.settings.operations[path];
 
 					completed++;
-
-					if (localFile && operation === 'create') {
-						// The file exists on both sides, so the local copy is not necessarily the
-						// winner: assuming it is overwrites the remote version without any trace,
-						// which happens on every device that creates the same daily note. Fall
-						// through to the regular conflict handling below instead.
-						t.settings.operations[path] = 'modify';
-					}
 
 					let content = await t.drive
 						.getFile(file.id)
@@ -355,11 +354,10 @@ export const pull = async (
 						}
 					}
 
-					if (
-						localFile &&
-						t.settings.operations[path] === 'modify'
-					) {
-						let localContent: ArrayBuffer | undefined = undefined;
+					const remoteMd5 = computeMd5(content);
+
+					let localContent: ArrayBuffer | undefined = undefined;
+					if (localFile) {
 						try {
 							if (localFile instanceof TFile) {
 								localContent = await vault.readBinary(localFile);
@@ -369,38 +367,94 @@ export const pull = async (
 						} catch (readErr) {
 							console.warn(`Could not read local file for hash comparison: ${path}`, readErr);
 						}
+					}
 
-						if (localContent) {
-							// If local content was stored encrypted (e.g. from manual Drive download),
-							// decrypt local content first before hash comparison
-							let localDecrypted = localContent;
-							let wasLocalEncrypted = false;
-							if (isEncrypted(localContent) && t.settings.e2eePassword) {
-								try {
-									localDecrypted = await decryptData(
-										localContent,
-										t.settings.e2eePassword,
-									);
-									wasLocalEncrypted = true;
-								} catch {
-									// Ignore decryption error, fallback to raw comparison
-								}
-							}
-
-							const localMd5 = computeMd5(localDecrypted);
-							const remoteMd5 = computeMd5(content);
-							if (areHashesEqual(localMd5, remoteMd5)) {
-								delete t.settings.operations[path];
-								// If the local file on disk was encrypted, write the decrypted plaintext now
-								if (wasLocalEncrypted && localFile instanceof TFile) {
-									await t.modifyFile(localFile, content, file.modifiedTime);
-								}
-								return;
+					let localMd5: string | undefined = undefined;
+					let localPlain: ArrayBuffer | undefined = undefined;
+					let wasLocalEncrypted = false;
+					if (localContent) {
+						// If local content was stored encrypted (e.g. from a manual Drive
+						// download), decrypt it first: the stored hash is always the plaintext.
+						let localDecrypted = localContent;
+						if (isEncrypted(localContent) && t.settings.e2eePassword) {
+							try {
+								localDecrypted = await decryptData(
+									localContent,
+									t.settings.e2eePassword,
+								);
+								wasLocalEncrypted = true;
+							} catch {
+								// Ignore decryption error, fallback to raw comparison
 							}
 						}
+						localMd5 = computeMd5(localDecrypted);
+						localPlain = localDecrypted;
+					}
 
-						// Non-destructive conflict resolution: keep local file intact, write remote conflict copy
+					const decision = decideSync({
+						localHash: localMd5,
+						remoteHash: remoteMd5,
+						baseHash: getSyncedHash(t.settings, path),
+					});
+
+					if (decision === 'unchanged') {
+						delete t.settings.operations[path];
+						rememberSyncedHash(t.settings, path, remoteMd5);
+						// If the local file on disk was encrypted, write the decrypted plaintext now
+						if (wasLocalEncrypted && localFile instanceof TFile) {
+							await t.modifyFile(localFile, content, file.modifiedTime);
+						}
+						return;
+					}
+
+					if (decision === 'local-wins') {
+						// Drive still holds the content that was synchronized last time, so the
+						// local copy is the only thing that changed: keep it and make sure the
+						// push at the end of this cycle uploads it.
+						t.settings.operations[path] = 'modify';
+						return;
+					}
+
+					if (decision === 'conflict') {
+						// Both sides changed since the last sync, so exactly one of them can keep
+						// the note. The newer version wins and the older one is preserved in a
+						// timestamped copy: keeping the local file unconditionally reverted the
+						// freshly edited remote note on every device that still had an older copy.
+						const remoteTime = new Date(file.modifiedTime ?? 0).getTime();
+						const localTime =
+							localFile instanceof TFile
+								? (localFile.stat?.mtime ?? 0)
+								: ((await adapter.stat(path))?.mtime ?? 0);
+
+						if (localPlain && localTime > 0 && remoteTime > localTime) {
+							await resolveLocalConflictCopy(
+								t,
+								path,
+								localPlain,
+								localTime,
+							);
+							if (localFile instanceof TFile) {
+								await t.modifyFile(
+									localFile,
+									content,
+									file.modifiedTime,
+								);
+							} else {
+								await t.upsertFile(path, content, file.modifiedTime);
+							}
+							// Recorded only after the write: a failed download must not claim
+							// that the note already matches Drive.
+							rememberSyncedHash(t.settings, path, remoteMd5);
+							delete t.settings.operations[path];
+							return;
+						}
+
 						await resolveConflictCopy(t, path, content, file.modifiedTime);
+						// Remember the remote version that was just preserved, so later pulls do
+						// not copy the same content again, and keep the local version queued:
+						// it is the newer one, and the remote copy above is already safe.
+						rememberSyncedHash(t.settings, path, remoteMd5);
+						t.settings.operations[path] = 'modify';
 						return;
 					}
 
@@ -410,15 +464,18 @@ export const pull = async (
 
 					if (localFile instanceof TFile) {
 						activityLogger.log('pull', 'Updated note from Google Drive', path);
-						return t.modifyFile(
-							localFile,
-							content,
-							file.modifiedTime,
-						);
+						await t.modifyFile(localFile, content, file.modifiedTime);
+					} else {
+						activityLogger.log('pull', 'Downloaded new file from Google Drive', path);
+						await t.upsertFile(path, content, file.modifiedTime);
 					}
 
-					activityLogger.log('pull', 'Downloaded new file from Google Drive', path);
-					return t.upsertFile(path, content, file.modifiedTime);
+					// Drive is the only side that changed: the downloaded content becomes the
+					// new base for the next reconciliation and the local file now matches it,
+					// so no upload is pending for this path any more. Recorded after the write,
+					// so a failed download cannot mark the note as synchronized.
+					rememberSyncedHash(t.settings, path, remoteMd5);
+					delete t.settings.operations[path];
 				}),
 			);
 		};

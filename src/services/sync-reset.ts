@@ -16,6 +16,8 @@ import { pull } from './sync-pull';
 import { splitPath, unSplitPath } from '../utils/path-utils';
 import { ConfirmResetModal } from '../ui/confirm-reset-modal';
 import { decryptData, isEncrypted } from './crypto/crypto-service';
+import { computeMd5 } from './sync/hash-service';
+import { rememberSyncedHash } from './sync/reconcile';
 import { TIMINGS } from '../constants';
 
 /**
@@ -130,6 +132,13 @@ export const reset = async (plugin: ObsidianGoogleDrive): Promise<void> => {
 					syncNotice.setMessage(
 						getSyncMessage(33, 66, completed, files.length),
 					);
+					// The vault now holds exactly what Drive has, so this is the new base for
+					// the three-way reconciliation.
+					rememberSyncedHash(
+						plugin.settings,
+						file.path,
+						computeMd5(onlineFile),
+					);
 					return plugin.modifyFile(
 						file,
 						onlineFile,
@@ -222,6 +231,11 @@ export const reset = async (plugin: ObsidianGoogleDrive): Promise<void> => {
 						completed++;
 						syncNotice.setMessage(
 							getSyncMessage(66, 99, completed, deletedFiles.length),
+						);
+						rememberSyncedHash(
+							plugin.settings,
+							path,
+							computeMd5(onlineFile),
 						);
 						return plugin.createFile(
 							path,

@@ -13,6 +13,11 @@ import {
 } from './drive-client';
 import { pull } from './sync-pull';
 import { splitPath, unSplitPath } from '../utils/path-utils';
+import { computeMd5 } from './sync/hash-service';
+import {
+	forgetSyncedHash,
+	rememberSyncedHash,
+} from './sync/reconcile';
 import { ConfirmPushModal } from '../ui/confirm-push-modal';
 import { ConfirmMassDeleteModal } from '../ui/confirm-mass-delete-modal';
 import {
@@ -191,6 +196,7 @@ export const push = async (
 					.filter(([, id]) => Boolean(id))
 					.forEach(([path]) => {
 						delete plugin.settings.operations[path];
+						forgetSyncedHash(plugin.settings, path);
 						activityLogger.log(
 							'delete',
 							plugin.settings.useDriveTrash !== false
@@ -256,6 +262,9 @@ export const push = async (
 			await batchAsync(
 				notes.map((note) => async () => {
 					let rawData = await vault.readBinary(note);
+					// The base of the three-way reconciliation is always the plaintext, the
+					// same value pull computes after decrypting the remote copy.
+					const plainMd5 = computeMd5(rawData);
 					if (
 						plugin.settings.e2eeEnabled &&
 						plugin.settings.e2eePassword &&
@@ -285,6 +294,7 @@ export const push = async (
 					);
 
 					plugin.settings.driveIdToPath[id] = note.path;
+					rememberSyncedHash(plugin.settings, note.path, plainMd5);
 					delete plugin.settings.operations[note.path];
 					activityLogger.log('push', 'Uploaded new note to Google Drive', note.path);
 				}),
@@ -307,6 +317,7 @@ export const push = async (
 			await batchAsync(
 				files.map((file) => async () => {
 					let rawData = await vault.readBinary(file);
+					const plainMd5 = computeMd5(rawData);
 					if (
 						plugin.settings.e2eeEnabled &&
 						plugin.settings.e2eePassword &&
@@ -327,6 +338,7 @@ export const push = async (
 					}
 
 					completed++;
+					rememberSyncedHash(plugin.settings, file.path, plainMd5);
 					delete plugin.settings.operations[file.path];
 					activityLogger.log('push', 'Updated note on Google Drive', file.path);
 					syncNotice.setMessage(

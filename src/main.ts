@@ -14,6 +14,7 @@ import { SettingsTab } from './settings/settings-tab';
 import { checkConnection, getDriveClient } from './services/drive-client';
 import { pull } from './services/sync-pull';
 import { push } from './services/sync-push';
+import { forgetSyncedHash, moveSyncedHash } from './services/sync/reconcile';
 import { handleOAuthProtocolCallback } from './services/auth/token-service';
 import { SyncStatusBar } from './ui/status-bar';
 import { OnboardingModal } from './ui/onboarding-modal';
@@ -268,6 +269,9 @@ export default class ObsidianGoogleDrive extends Plugin {
 		} else if (!file.path.includes('"')) {
 			this.settings.operations[file.path] = 'delete';
 		}
+		// The synchronized base belongs to the content, not to the queue: a deleted path
+		// must not keep a stale hash that a re-created note would inherit.
+		forgetSyncedHash(this.settings, file.path);
 		this.debouncedSaveSettings();
 		this.scheduleAutoPush();
 		this.updateStatusBarPending();
@@ -328,6 +332,8 @@ export default class ObsidianGoogleDrive extends Plugin {
 	 * @param oldPath - Previous path before the rename.
 	 */
 	handleRename(file: TAbstractFile, oldPath: string): void {
+		// Move the synchronized base first: the delete handler below forgets the old path.
+		moveSyncedHash(this.settings, oldPath, file.path);
 		this.handleDelete({ ...file, path: oldPath });
 		this.handleCreate(file);
 		this.debouncedSaveSettings();

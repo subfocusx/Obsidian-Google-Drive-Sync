@@ -35,7 +35,7 @@ Built-in safety features protect against data loss in multi-device workflows: co
 
 - **One-click connect**: Sign in with your Google account in seconds.
 - **Automatic sync**: Sync notes in the background, or manually on demand.
-- **Conflict resolution**: Detect concurrent edits and same-path creations, avoid duplicate conflict copies, and compare changes side by side without losing notes.
+- **Conflict resolution**: A three-way comparison against the last synchronized content reconciles changes that happened on one side only, so a note edited on your phone lands silently. When both sides really changed, the newer version keeps the note and the older one is preserved in a dated conflict copy - no duplicate copies, and never an older note pushed over a newer one. Conflicts can be compared side by side.
 - **Version history**: Browse and restore past revisions from Google Drive with a responsive desktop and mobile layout.
 - **Activity log**: View real-time sync actions in a dedicated sidebar view.
 - **Bi-directional exclusion rules**: Ignore specific files or folders during both push and pull so excluded paths are never uploaded, downloaded, or deleted remotely.
