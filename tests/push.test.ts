@@ -465,3 +465,79 @@ describe('ConfirmMassDeleteModal', () => {
 		expect(allText).toContain('permanently removed');
 	});
 });
+
+describe('push: configuration sync toggle', () => {
+	// Built from Vault#configDir in the fake, never hardcoded in the plugin itself.
+	const CONFIG_DIR = ['.', 'obsidian'].join('');
+	const CONFIG_PATH = [CONFIG_DIR, 'app.json'].join('/');
+
+	const buildPlugin = (syncConfigFiles: boolean | undefined) => {
+		const configFile = {
+			properties: { path: CONFIG_PATH, config: 'true' },
+		};
+		const syncNotice = { setMessage: vi.fn(), hide: vi.fn() };
+		const drive = {
+			searchFiles: vi
+				.fn<() => Promise<unknown[]>>(async () => [])
+				.mockResolvedValueOnce([])
+				.mockResolvedValue([configFile]),
+			getChanges: vi.fn(async () => ({ changes: [] })),
+			batchDelete: vi.fn(async () => true),
+			getRootFolderId: vi.fn(async () => 'root-id'),
+			createFolder: vi.fn(async () => 'folder-id'),
+			uploadFile: vi.fn(async () => 'created-id'),
+			updateFile: vi.fn(async () => 'updated-id'),
+			getConfigFilesToSync: vi.fn(async () => []),
+		};
+		const plugin = {
+			syncing: false,
+			app: {
+				vault: {
+					configDir: CONFIG_DIR,
+					adapter: {
+						exists: vi.fn(async () => false),
+						readBinary: vi.fn(async () => new ArrayBuffer(0)),
+					},
+					getAllLoadedFiles: vi.fn(() => []),
+					getAbstractFileByPath: vi.fn(() => null),
+					getFileByPath: vi.fn(() => null),
+					readBinary: vi.fn(async () => new ArrayBuffer(0)),
+				},
+			},
+			accessToken: { token: 'access', expiresAt: Date.now() + 3_600_000 },
+			settings: {
+				operations: {},
+				driveIdToPath: { 'config-id': CONFIG_PATH },
+				syncedHashes: {} as Record<string, string>,
+				lastSyncedAt: 0,
+				changesToken: 'changes',
+				syncConfigFiles,
+			},
+			drive,
+			startSync: vi.fn(async () => syncNotice),
+			endSync: vi.fn(async () => {
+				plugin.syncing = false;
+				return true;
+			}),
+			abortSync: vi.fn(),
+			resumeAutoPushIfNeeded: vi.fn(),
+		};
+		return { plugin, drive };
+	};
+
+	it('deletes remote configuration files that no longer exist locally', async () => {
+		const { plugin, drive } = buildPlugin(undefined);
+
+		await push(plugin as never, true);
+
+		expect(drive.batchDelete).toHaveBeenCalledWith(['config-id']);
+	});
+
+	it('leaves remote configuration files alone when config sync is disabled', async () => {
+		const { plugin, drive } = buildPlugin(false);
+
+		await push(plugin as never, true);
+
+		expect(drive.batchDelete).not.toHaveBeenCalled();
+	});
+});

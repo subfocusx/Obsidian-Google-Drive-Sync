@@ -74,10 +74,16 @@ export const push = async (
 				.map(([id, path]) => [path, id]),
 		);
 
-		const configOnDrive = await plugin.drive.searchFiles({
-			include: ['properties'],
-			matches: [{ properties: { config: 'true' } }],
-		});
+		const configSyncEnabled = plugin.settings.syncConfigFiles !== false;
+
+		// When configuration sync is disabled the remote config files are left alone: they
+		// are neither uploaded nor treated as locally deleted.
+		const configOnDrive = configSyncEnabled
+			? await plugin.drive.searchFiles({
+					include: ['properties'],
+					matches: [{ properties: { config: 'true' } }],
+				})
+			: [];
 		if (!configOnDrive) {
 			new Notice('An error occurred fetching Google Drive files.');
 			return;

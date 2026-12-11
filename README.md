@@ -111,6 +111,12 @@ The status bar at the bottom right displays real-time connection and sync status
 - Conflict alert: Unresolved conflicts require review.
 - Disconnected: Authentication or network connection needed.
 
+### Configuration sync
+
+- `.obsidian` (hotkeys, appearance, and plugin settings) is synced by default so a new device feels like home.
+- Those files travel as **plaintext**: they are not encrypted by E2EE and are not affected by the excluded patterns. Turn off **Sync Obsidian configuration** in settings to keep them on one device only.
+- Plugin code (`manifest.json`, `styles.css`, `main.js`) is synced; plugin `data.json` files are not, unless **Sync plugin settings files** is enabled.
+
 ## Privacy
 
 Your files remain exclusively inside your local vault and your personal Google Drive account. The plugin connects directly to the Google Drive API without routing through any intermediate servers, relays, or proxies. It does not collect analytics, telemetry, or user data of any kind. Google Drive Sync Plus is free and open-source software released under the MIT License by Tanguy Konan (<https://tanguykonan.dev>).

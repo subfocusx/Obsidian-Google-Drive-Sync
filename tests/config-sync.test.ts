@@ -111,6 +111,12 @@ describe('Plugin configuration sync', () => {
 		expect(result).not.toContain(`${OWN_PLUGIN}/manifest.json`);
 	});
 
+	it('uploads nothing when configuration sync is disabled', async () => {
+		const result = await syncableFiles({ syncConfigFiles: false });
+
+		expect(result).toEqual([]);
+	});
+
 	it('keeps skipping blacklisted Obsidian state files', async () => {
 		const result = await syncableFiles({ syncPluginData: true });
 

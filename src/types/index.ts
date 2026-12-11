@@ -88,6 +88,14 @@ export interface PluginSettings {
 	 * used to be pushed to Drive in plaintext whenever end-to-end encryption was disabled.
 	 */
 	syncPluginData: boolean;
+	/**
+	 * Whether the `.obsidian` configuration folder is synced.
+	 *
+	 * Enabled by default. Turn it off to keep hotkeys, appearance, and plugin settings on
+	 * this device only: the config sync uploads files that are not encrypted by E2EE, and
+	 * it bypasses the exclusion patterns entirely.
+	 */
+	syncConfigFiles: boolean;
 	/** Whether End-to-End Encryption (E2EE) is enabled */
 	e2eeEnabled: boolean;
 	/** Passphrase used for AES-256-GCM zero-knowledge encryption */
@@ -113,6 +121,7 @@ export const DEFAULT_SETTINGS: Readonly<PluginSettings> = Object.freeze({
 	changesToken: '',
 	excludedPatterns: '',
 	syncPluginData: false,
+	syncConfigFiles: true,
 	e2eeEnabled: false,
 	e2eePassword: '',
 	useDriveTrash: true,

@@ -143,6 +143,15 @@ export class SettingsTab extends PluginSettingTab {
 				},
 			},
 			{
+				name: 'Sync Obsidian configuration',
+				desc: 'Upload your Obsidian configuration folder (hotkeys, appearance, and plugin settings) to Google Drive. These files are transferred as plaintext and are not affected by End-to-End Encryption or the excluded patterns. Turn this off to keep your configuration on this device only.',
+				control: {
+					type: 'toggle',
+					key: 'syncConfigFiles',
+					defaultValue: true,
+				},
+			},
+			{
 				name: 'End-to-End Encryption (E2EE)',
 				desc: 'Optionally encrypt your notes with AES-256-GCM before uploading to Google Drive. Keeps your data completely zero-knowledge.',
 				control: {

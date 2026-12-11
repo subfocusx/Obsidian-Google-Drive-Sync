@@ -650,6 +650,11 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 	};
 
 	const getConfigFilesToSync = async (): Promise<string[]> => {
+		// Config sync is opt-out: it uploads plaintext `.obsidian` files (hotkeys, plugin
+		// settings, other plugins' data) without passing through E2EE or the exclusion
+		// patterns, so users who keep their configuration local must be able to say so.
+		if (t.settings.syncConfigFiles === false) return [];
+
 		const configFilesToSync: string[] = [];
 		const { vault } = t.app;
 		const { adapter } = vault;
