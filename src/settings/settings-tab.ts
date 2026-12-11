@@ -134,12 +134,12 @@ export class SettingsTab extends PluginSettingTab {
 			},
 			{
 				name: 'Excluded patterns',
-				desc: 'Paths or patterns to ignore during sync, separated by newlines or commas (e.g. *.tmp, temp/, private/**).',
+				desc: 'Paths or patterns to ignore during sync, separated by newlines or commas (e.g. *.tmp, temp/, private/**, *(Conflict *).md). Local junk such as .trash/, .git/, node_modules/ and OS metadata files is always ignored.',
 				control: {
 					type: 'textarea',
 					key: 'excludedPatterns',
-					placeholder: '*.tmp\ntemp/\nprivate/**',
-					rows: 3,
+					placeholder: '*.tmp\ntemp/\nprivate/**\n*(Conflict *).md',
+					rows: 4,
 				},
 			},
 			{

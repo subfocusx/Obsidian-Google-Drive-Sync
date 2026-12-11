@@ -38,7 +38,7 @@ Built-in safety features protect against data loss in multi-device workflows: co
 - **Conflict resolution**: Detect concurrent edits and same-path creations, avoid duplicate conflict copies, and compare changes side by side without losing notes.
 - **Version history**: Browse and restore past revisions from Google Drive with a responsive desktop and mobile layout.
 - **Activity log**: View real-time sync actions in a dedicated sidebar view.
-- **Bi-directional exclusion rules**: Ignore specific files or folders during both push and pull so excluded paths are never uploaded, downloaded, or deleted remotely.
+- **Bi-directional exclusion rules**: Ignore specific files or folders during both push and pull so excluded paths are never uploaded, downloaded, or deleted remotely. Local junk (`.trash/`, `.git/`, `node_modules/`, OS metadata) is ignored out of the box.
 - **Optional end-to-end encryption**: Encrypt notes locally before uploading to Google Drive, with automatic and one-click bulk local decryption.
 - **Recoverable deletions**: Files deleted from the vault are moved to the Google Drive trash, where they stay recoverable for 30 days, instead of being destroyed remotely.
 - **Resilient sync engine**: Tracks exact Google Drive feed checkpoints, retries failed uploads individually, handles files trashed in the Google Drive web UI, and protects local-only notes inside remotely deleted folders.
@@ -82,8 +82,19 @@ If you manually copied or downloaded an encrypted vault folder directly from Goo
 
 ### Exclusion patterns
 
-- Add paths or glob patterns (for example, `*.tmp`, `temp/`, or `private/**`) under **Excluded patterns** in plugin settings.
+- Add paths or glob patterns under **Excluded patterns** in plugin settings, separated by newlines or commas.
+- Supported forms:
+
+  | Pattern | Matches |
+  | --- | --- |
+  | `temp/` | a folder with that name at any depth, with its content |
+  | `private/**` | that folder recursively (the folder itself included) |
+  | `*.tmp` | that extension anywhere in the vault |
+  | `notes/meeting.md` | one exact path |
+  | `*(Conflict *).md` | any wildcard pattern (`*` within a segment, `**` across segments, `?` one character); a pattern without `/` is also matched against the file name |
+
 - Excluded paths are ignored during both push and pull: they are never uploaded, downloaded, or removed from Google Drive.
+- Some junk is always excluded and needs no configuration: `.trash/`, `.git/`, `node_modules/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.tmp`, `*.part`, `*.crdownload`. This keeps Obsidian's own trash and build directories from being uploaded as notes.
 
 ### Version history and recovery
 
